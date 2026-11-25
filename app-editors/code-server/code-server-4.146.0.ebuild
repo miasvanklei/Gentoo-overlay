@@ -23,8 +23,8 @@ VSCODE_SPDLOG_V=0.15.8
 VSCODE_SQLITE3_V=5.1.12-vscode
 ARGON2_V=0.44.0
 PARCEL_WATCHER_V=2.5.6
-COPILOT_SDK_VERSION=1.0.15-unstable.35393089353.gfc44743
-COPILOT_VERSION=1.0.73
+COPILOT_SDK_VERSION=1.0.30-preview.0
+COPILOT_VERSION=1.0.108-0
 
 SRC_URI="
 	https://github.com/nodejs/nan/archive/v${NAN_V}.tar.gz -> nodejs-nan-${NAN_V}.tar.gz
