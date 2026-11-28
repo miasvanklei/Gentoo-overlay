@@ -1,0 +1,50 @@
+--- a/fftools/ffmpeg_sched.c	2026-09-18 04:29:35.000000000 +0200
++++ b/fftools/ffmpeg_sched.c	2026-11-19 21:14:44.651388227 +0100
+@@ -68,6 +68,7 @@
+     void               *func_arg;
+ 
+     pthread_t           thread;
++    pthread_attr_t      thread_attr;
+     int                 thread_running;
+ } SchTask;
+ 
+@@ -404,6 +405,7 @@
+ static int task_start(SchTask *task)
+ {
+     int ret;
++    size_t stack_size = 1024 * 1024; // 1 MiB
+ 
+     if (!task->parent)
+         return 0;
+@@ -412,7 +414,22 @@
+ 
+     av_assert0(!task->thread_running);
+ 
+-    ret = pthread_create(&task->thread, NULL, task_wrapper, task);
++    ret = pthread_attr_init(&task->thread_attr);
++    if (ret) {
++        av_log(task->func_arg, AV_LOG_ERROR, "pthread_attr_init() failed: %s\n",
++               strerror(ret));
++        return AVERROR(ret);
++    }
++
++    ret = pthread_attr_setstacksize(&task->thread_attr, stack_size);
++    if (ret) {
++        pthread_attr_destroy(&task->thread_attr);
++        av_log(task->func_arg, AV_LOG_ERROR, "pthread_attr_setstacksize() failed: %s\n",
++               strerror(ret));
++        return AVERROR(ret);
++    }
++
++    ret = pthread_create(&task->thread, &task->thread_attr, task_wrapper, task);
+     if (ret) {
+         av_log(task->func_arg, AV_LOG_ERROR, "pthread_create() failed: %s\n",
+                strerror(ret));
+@@ -2756,6 +2773,7 @@
+     if (!task->thread_running)
+         return task_cleanup(sch, task->node);
+ 
++    pthread_attr_destroy(&task->thread_attr);
+     ret = pthread_join(task->thread, &thread_ret);
+     av_assert0(ret == 0);
+ 
