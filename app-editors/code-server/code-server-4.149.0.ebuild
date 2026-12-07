@@ -23,30 +23,30 @@ VSCODE_SPDLOG_V=0.15.8
 VSCODE_SQLITE3_V=5.1.12-vscode
 ARGON2_V=0.44.0
 PARCEL_WATCHER_V=2.5.6
-COPILOT_SDK_VERSION=1.0.30-preview.0
-COPILOT_VERSION=1.0.108-0
+COPILOT_SDK_VERSION=2.0.3
+COPILOT_VERSION=1.0.116
 
 SRC_URI="
 	https://github.com/nodejs/nan/archive/v${NAN_V}.tar.gz -> nodejs-nan-${NAN_V}.tar.gz
 	amd64? (
 		https://github.com/cdr/${PN}/releases/download/v${MY_PV}/${PN}-${MY_PV}-linux-amd64.tar.gz
 		elibc_musl? (
-			https://registry.npmjs.org/@github/copilot-sdk-linuxmusl-x64/-/copilot-sdk-linuxmusl-x64-${COPILOT_SDK_VERSION}.tgz -> github-copilot-sdk-linuxmusl-x64-${COPILOT_SDK_VERSION}.tar.gz
+			https://registry.npmjs.org/@microsoft/copilot-sdk-linuxmusl-x64/-/copilot-sdk-linuxmusl-x64-${COPILOT_SDK_VERSION}.tgz -> github-copilot-sdk-linuxmusl-x64-${COPILOT_SDK_VERSION}.tar.gz
 			https://github.com/github/copilot-cli/releases/download/v${COPILOT_VERSION}/github-copilot-${COPILOT_VERSION}-linuxmusl-x64.tgz ->  github-copilot-linuxmusl-x64-${COPILOT_VERSION}.tar.gz
 		)
 		elibc_glibc? (
-			https://registry.npmjs.org/@github/copilot-sdk-linux-x64/-/copilot-sdk-linux-x64-${COPILOT_SDK_VERSION}.tgz -> github-copilot-sdk-linux-x64-${COPILOT_SDK_VERSION}.tar.gz
+			https://registry.npmjs.org/@microsoft/copilot-sdk-linux-x64/-/copilot-sdk-linux-x64-${COPILOT_SDK_VERSION}.tgz -> github-copilot-sdk-linux-x64-${COPILOT_SDK_VERSION}.tar.gz
 			https://github.com/github/copilot-cli/releases/download/v${COPILOT_VERSION}/github-copilot-${COPILOT_VERSION}-linux-x64.tgz ->  github-copilot-linux-x64-${COPILOT_VERSION}.tar.gz
 		)
 	)
 	arm64? (
 		https://github.com/cdr/${PN}/releases/download/v${MY_PV}/${PN}-${MY_PV}-linux-arm64.tar.gz
 		elibc_musl? (
-			https://registry.npmjs.org/@github/copilot-sdk-linuxmusl-arm64/-/copilot-sdk-linuxmusl-arm64-${COPILOT_SDK_VERSION}.tgz -> github-copilot-sdk-linuxmusl-arm64-${COPILOT_SDK_VERSION}.tar.gz
+			https://registry.npmjs.org/@microsoft/copilot-sdk-linuxmusl-arm64/-/copilot-sdk-linuxmusl-arm64-${COPILOT_SDK_VERSION}.tgz -> github-copilot-sdk-linuxmusl-arm64-${COPILOT_SDK_VERSION}.tar.gz
 			 https://github.com/github/copilot-cli/releases/download/v${COPILOT_VERSION}/github-copilot-${COPILOT_VERSION}-linuxmusl-arm64.tgz ->  github-copilot-linuxmusl-arm64-${COPILOT_VERSION}.tar.gz
 		)
 		elibc_glibc? (
-			https://registry.npmjs.org/@github/copilot-sdk-linux-arm64/-/copilot-sdk-linux-arm64-${COPILOT_SDK_VERSION}.tgz -> github-copilot-sdk-linux-arm64-${COPILOT_SDK_VERSION}.tar.gz
+			https://registry.npmjs.org/@microsoft/copilot-sdk-linux-arm64/-/copilot-sdk-linux-arm64-${COPILOT_SDK_VERSION}.tgz -> github-copilot-sdk-linux-arm64-${COPILOT_SDK_VERSION}.tar.gz
 			 https://github.com/github/copilot-cli/releases/download/v${COPILOT_VERSION}/github-copilot-${COPILOT_VERSION}-linux-arm64.tgz ->  github-copilot-linux-arm64-${COPILOT_VERSION}.tar.gz
 		)
 	)
@@ -214,7 +214,7 @@ setup_copilot() {
 		copilot_arch="x64"
 	fi
 
-	local github_dir="${D}/usr/lib/${PN}/lib/vscode/node_modules/@github"
+	local github_dir="${D}/usr/lib/${PN}/lib/vscode/node_modules/@microsoft"
 	local ripgrep_dir="${D}/usr/lib/${PN}/lib/vscode/node_modules/@vscode/ripgrep-universal/bin"
 	local extension_copilot_sdk_dir="${D}/usr/lib/${PN}/lib/vscode/extensions/copilot/node_modules/@github/copilot/sdk"
 	local copilot_sdk_dir="${github_dir}/copilot-sdk-linux${copilot_libc}-${copilot_arch}"
