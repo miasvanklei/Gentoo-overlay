@@ -1,0 +1,50 @@
+A single device node can be a provider for several kinds of resources
+(clocks, power domains, interconnects, ...) at once, but the driver
+core only allows a single sync_state callback per device. In preparation
+for allowing a shared sync_state callback to be installed, export
+genpd_sync_state().
+
+Signed-off-by: Brian Masney <bmasney@redhat.com>
+---
+ drivers/pmdomain/core.c   | 3 ++-
+ include/linux/pm_domain.h | 3 +++
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
+index 964e44c2f78f..fb40827895df 100644
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -2780,10 +2780,11 @@ static bool genpd_present(const struct generic_pm_domain *genpd)
+ 	return ret;
+ }
+ 
+-static void genpd_sync_state(struct device *dev)
++void genpd_sync_state(struct device *dev)
+ {
+ 	return of_genpd_sync_state(dev->of_node);
+ }
++EXPORT_SYMBOL_GPL(genpd_sync_state);
+ 
+ /**
+  * of_genpd_add_provider_simple() - Register a simple PM domain provider
+diff --git a/include/linux/pm_domain.h b/include/linux/pm_domain.h
+index 14e0e346c610..709f53bd63e3 100644
+--- a/include/linux/pm_domain.h
++++ b/include/linux/pm_domain.h
+@@ -340,6 +340,7 @@ int dev_pm_genpd_set_hwmode(struct device *dev, bool enable);
+ bool dev_pm_genpd_get_hwmode(struct device *dev);
+ int dev_pm_genpd_rpm_always_on(struct device *dev, bool on);
+ bool dev_pm_genpd_is_on(struct device *dev);
++void genpd_sync_state(struct device *dev);
+ 
+ extern struct dev_power_governor simple_qos_governor;
+ extern struct dev_power_governor pm_domain_always_on_gov;
+@@ -437,6 +438,8 @@ static inline bool dev_pm_genpd_is_on(struct device *dev)
+ 	return false;
+ }
+ 
++static inline void genpd_sync_state(struct device *dev) {}
++
+ #define simple_qos_governor		(*(struct dev_power_governor *)(NULL))
+ #define pm_domain_always_on_gov		(*(struct dev_power_governor *)(NULL))
+ #endif
