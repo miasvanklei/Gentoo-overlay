@@ -1,0 +1,61 @@
+msm_disp_snapshot_init() only logs a failure of kthread_run_worker() and
+returns success, leaving the error pointer in kms->dump_worker.  Both of
+its users then dereference it: msm_disp_snapshot_state() queues the dump
+work on it on the first display error, and msm_disp_snapshot_destroy()
+only checks the pointer for NULL before passing it to
+kthread_destroy_worker().
+
+Clear the pointer and return the error instead, so that the KMS init
+fails rather than leaving a snapshot facility which crashes when used.
+
+Fixes: 98659487b845 ("drm/msm: add support to take dpu snapshot")
+Assisted-by: LLM
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+---
+ drivers/gpu/drm/msm/disp/msm_disp_snapshot.c | 14 ++++++++++----
+ 1 file changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/msm_disp_snapshot.c b/drivers/gpu/drm/msm/disp/msm_disp_snapshot.c
+index d99771684728..6045daa785c5 100644
+--- a/drivers/gpu/drm/msm/disp/msm_disp_snapshot.c
++++ b/drivers/gpu/drm/msm/disp/msm_disp_snapshot.c
+@@ -98,6 +98,7 @@ int msm_disp_snapshot_init(struct drm_device *drm_dev)
+ {
+ 	struct msm_drm_private *priv;
+ 	struct msm_kms *kms;
++	int ret;
+ 
+ 	if (!drm_dev) {
+ 		DRM_ERROR("invalid params\n");
+@@ -110,8 +111,13 @@ int msm_disp_snapshot_init(struct drm_device *drm_dev)
+ 	mutex_init(&kms->dump_mutex);
+ 
+ 	kms->dump_worker = kthread_run_worker(0, "%s", "disp_snapshot");
+-	if (IS_ERR(kms->dump_worker))
++	if (IS_ERR(kms->dump_worker)) {
++		ret = PTR_ERR(kms->dump_worker);
++		kms->dump_worker = NULL;
+ 		DRM_ERROR("failed to create disp state task\n");
++		mutex_destroy(&kms->dump_mutex);
++		return ret;
++	}
+ 
+ 	kthread_init_work(&kms->dump_work, _msm_disp_snapshot_work);
+ 
+@@ -131,8 +137,8 @@ void msm_disp_snapshot_destroy(struct drm_device *drm_dev)
+ 	priv = drm_dev->dev_private;
+ 	kms = priv->kms;
+ 
+-	if (kms->dump_worker)
++	if (kms->dump_worker) {
+ 		kthread_destroy_worker(kms->dump_worker);
+-
+-	mutex_destroy(&kms->dump_mutex);
++		mutex_destroy(&kms->dump_mutex);
++	}
+ }
+
+-- 
+2.47.3
+
+

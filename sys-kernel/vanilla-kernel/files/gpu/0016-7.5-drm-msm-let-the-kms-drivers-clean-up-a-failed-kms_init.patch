@@ -1,0 +1,101 @@
+A failed priv->kms_init() or ->hw_init() is cleaned up by the ->destroy()
+callback, which makes ->destroy() responsible for tearing down a KMS in
+any state between "not initialised at all" and "fully initialised". The
+kernel convention is the opposite: a function which fails undoes its own
+steps, and the teardown only ever sees a fully set up object.
+
+Let the kms drivers switch to that convention one at a time: skip
+->destroy() after a failed kms_init() of a driver which sets
+init_unwinds, and let the drivers fold their hardware setup into
+kms_init() and drop ->hw_init(). Set up the mode config before calling
+kms_init(), so that it is already in place for the hardware setup.
+
+While at it, tear the snapshot worker down before the KMS on the error
+path as well, matching the order of msm_drm_kms_uninit(). Nothing queues
+a snapshot until msm_drm_kms_init() has succeeded, so no dump can be
+pending either way, but keeping both teardown paths in the same order is
+less surprising.
+
+The flag and the optional ->hw_init() go away once all the drivers have
+been converted.
+
+Assisted-by: LLM
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+---
+ drivers/gpu/drm/msm/msm_kms.c | 25 +++++++++++++++++--------
+ drivers/gpu/drm/msm/msm_kms.h |  3 +++
+ 2 files changed, 20 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+index a94d2888a21e..da9ba8583420 100644
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -283,12 +283,6 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
+ 		return ret;
+ 	}
+ 
+-	ret = priv->kms_init(ddev);
+-	if (ret) {
+-		DRM_DEV_ERROR(dev, "failed to load kms\n");
+-		goto err_destroy_kms;
+-	}
+-
+ 	/* Enable normalization of plane zpos */
+ 	ddev->mode_config.normalize_zpos = true;
+ 
+@@ -296,12 +290,22 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
+ 	ddev->mode_config.helper_private = &mode_config_helper_funcs;
+ 
+ 	kms->dev = ddev;
+-	ret = kms->funcs->hw_init(kms);
++	ret = priv->kms_init(ddev);
+ 	if (ret) {
+-		DRM_DEV_ERROR(dev, "kms hw init failed: %d\n", ret);
++		DRM_DEV_ERROR(dev, "failed to load kms\n");
++		if (kms->init_unwinds)
++			goto err_destroy_snapshot;
+ 		goto err_destroy_kms;
+ 	}
+ 
++	if (kms->funcs->hw_init) {
++		ret = kms->funcs->hw_init(kms);
++		if (ret) {
++			DRM_DEV_ERROR(dev, "kms hw init failed: %d\n", ret);
++			goto err_destroy_kms;
++		}
++	}
++
+ 	drm_helper_move_panel_connectors_to_head(ddev);
+ 
+ 	drm_for_each_crtc(crtc, ddev) {
+@@ -349,6 +353,11 @@ int msm_drm_kms_init(struct device *dev, const struct drm_driver *drv)
+ 		kms->funcs->destroy(kms);
+ 
+ 	return ret;
++
++err_destroy_snapshot:
++	msm_disp_snapshot_destroy(ddev);
++
++	return ret;
+ }
+ 
+ int msm_kms_pm_prepare(struct device *dev)
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index ee98393b9855..2f097e23e2e9 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -149,6 +149,9 @@ struct msm_kms {
+ 	int irq;
+ 	bool irq_requested;
+ 
++	/* set by the kms drivers whose kms_init() undoes its own failures */
++	bool init_unwinds;
++
+ 	/* rate limit the snapshot capture to once per attach */
+ 	atomic_t fault_snapshot_capture;
+ 
+
+-- 
+2.47.3
+
+
