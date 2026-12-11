@@ -7,7 +7,12 @@ KERNEL_IUSE_GENERIC_UKI=1
 
 inherit kernel-build toolchain-funcs verify-sig
 
-BASE_P=linux-${PV%.*}
+if [[ ${PV} == *"_rc"* ]]; then
+        BASE_P=linux-${PV/_/-}
+else
+        BASE_P=linux-${PV%.*}
+fi
+
 # https://koji.fedoraproject.org/koji/packageinfo?packageID=8
 # forked to git.gentoo.org:fork/fedora/kernel
 CONFIG_VER=7.3.5-gentoo
