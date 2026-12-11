@@ -1,0 +1,28 @@
+Set in the core interconnect framework a sync_state callback of
+dev_shared_sync_state(), which is used instead of icc_sync_state() since
+a single device node can be a provider for several kinds of resources at
+once (clocks, interconnects, power domains, ...), but the driver core only
+allows a single sync_state callback per device. Rather than have each
+framework install its own (mutually exclusive) callback, the clk, icc and
+genpd subsystems all use this one shared callback.
+
+Signed-off-by: Brian Masney <bmasney@redhat.com>
+---
+ drivers/interconnect/core.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/interconnect/core.c b/drivers/interconnect/core.c
+index 88b9f5552587..ac719026edc9 100644
+--- a/drivers/interconnect/core.c
++++ b/drivers/interconnect/core.c
+@@ -1203,6 +1203,10 @@ int icc_provider_register(struct icc_provider *provider)
+ 	list_add_tail(&provider->provider_list, &icc_providers);
+ 	mutex_unlock(&icc_lock);
+ 
++	if (dev_set_drv_sync_state(provider->dev, dev_shared_sync_state))
++		dev_dbg(provider->dev,
++			"already has a sync_state callback; it must call icc_sync_state()\n");
++
+ 	dev_dbg(provider->dev, "interconnect provider registered\n");
+ 
+ 	return 0;

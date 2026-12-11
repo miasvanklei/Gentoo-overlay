@@ -1,0 +1,35 @@
+On Musl libc strdup is guarded:
+
+\#if defined(_POSIX_SOURCE) || defined(_POSIX_C_SOURCE) \
+ || defined(_XOPEN_SOURCE) || defined(_GNU_SOURCE) \
+ || defined(_BSD_SOURCE)
+---
+ 3rdparty/libreadtags/readtags.c | 3 +++
+ 3rdparty/libreadtags/update.sh  | 3 +++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/3rdparty/libreadtags/readtags.c b/3rdparty/libreadtags/readtags.c
+index 57a8373724..e6f7769ab1 100644
+--- a/3rdparty/libreadtags/readtags.c
++++ b/3rdparty/libreadtags/readtags.c
+@@ -19,6 +19,9 @@
+ #endif
+ 
+ #include <stdlib.h>
++#ifndef _GNU_SOURCE
++#define _GNU_SOURCE
++#endif
+ #include <string.h>
+ #include <ctype.h>
+ #include <stdio.h>
+diff --git a/3rdparty/libreadtags/update.sh b/3rdparty/libreadtags/update.sh
+index e1071e8c66..36ab29e856 100755
+--- a/3rdparty/libreadtags/update.sh
++++ b/3rdparty/libreadtags/update.sh
+@@ -8,3 +8,6 @@ curl https://raw.githubusercontent.com/universal-ctags/libreadtags/refs/heads/ma
+ # avoid unused parameters
+ sed 's/return isPseudoTagLine (file->name.buffer);/(void) unused; return isPseudoTagLine (file->name.buffer);/g' -i readtags.c
+ sed 's/return (nameComparison (file) == 0);/(void) unused; return (nameComparison (file) == 0);/g' -i readtags.c
++
++# define _GNU_SOURCE to include strdup from string.h on Musl libc systems
++sed 's/#include <string.h>/#ifndef _GNU_SOURCE\n#define _GNU_SOURCE\n#endif\n#include <string.h>/g' -i readtags.c

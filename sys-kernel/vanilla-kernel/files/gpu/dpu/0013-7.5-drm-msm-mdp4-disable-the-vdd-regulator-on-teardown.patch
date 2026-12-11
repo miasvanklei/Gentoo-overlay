@@ -1,0 +1,34 @@
+mdp4_kms_init() enables the optional vdd regulator, but only its error
+path disables it again: unbinding the display leaves it on, and the
+regulator core warns when the devm-managed exclusive handle is released
+while enabled.
+
+Disable it again in mdp4_destroy().
+
+Fixes: c8afe684c95c ("drm/msm: basic KMS driver for snapdragon")
+Assisted-by: LLM
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+---
+ drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+index c1f61ecf800f..cb95a492e070 100644
+--- a/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
++++ b/drivers/gpu/drm/msm/disp/mdp4/mdp4_kms.c
+@@ -152,6 +152,9 @@ static void mdp4_destroy(struct msm_kms *kms)
+ 	if (mdp4_kms->rpm_enabled)
+ 		pm_runtime_disable(dev);
+ 
++	if (mdp4_kms->vdd)
++		regulator_disable(mdp4_kms->vdd);
++
+ 	mdp_kms_destroy(&mdp4_kms->base);
+ }
+ 
+
+-- 
+2.47.3
+
+

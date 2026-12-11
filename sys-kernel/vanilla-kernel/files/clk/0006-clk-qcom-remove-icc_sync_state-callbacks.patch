@@ -1,0 +1,130 @@
+Some Qualcomm drivers currently call icc_sync_state(), and it's no
+longer necessary to set this up since the clk core framework already
+configures all providers to use dev_shared_sync_state(), which calls
+icc_sync_state() and clk_sync_state(). Let's go ahead and remove the
+icc_sync_state() callback from the qcom clk providers.
+
+Signed-off-by: Brian Masney <bmasney@redhat.com>
+---
+ drivers/clk/qcom/apss-ipq5424.c  | 1 -
+ drivers/clk/qcom/clk-cbf-8996.c  | 3 ---
+ drivers/clk/qcom/gcc-ipq5332.c   | 1 -
+ drivers/clk/qcom/gcc-ipq5424.c   | 1 -
+ drivers/clk/qcom/gcc-ipq9574.c   | 1 -
+ drivers/clk/qcom/gcc-ipq9650.c   | 1 -
+ drivers/clk/qcom/nsscc-ipq5424.c | 1 -
+ drivers/clk/qcom/nsscc-ipq9574.c | 1 -
+ 8 files changed, 10 deletions(-)
+
+diff --git a/drivers/clk/qcom/apss-ipq5424.c b/drivers/clk/qcom/apss-ipq5424.c
+index 1662c83058bc..1a2ee0ad164e 100644
+--- a/drivers/clk/qcom/apss-ipq5424.c
++++ b/drivers/clk/qcom/apss-ipq5424.c
+@@ -248,7 +248,6 @@ static struct platform_driver apss_ipq5424_driver = {
+ 	.driver = {
+ 		.name   = "apss-ipq5424-clk",
+ 		.of_match_table = apss_ipq5424_match_table,
+-		.sync_state = icc_sync_state,
+ 	},
+ };
+ 
+diff --git a/drivers/clk/qcom/clk-cbf-8996.c b/drivers/clk/qcom/clk-cbf-8996.c
+index 0b40ed601f9a..5adfd77c1822 100644
+--- a/drivers/clk/qcom/clk-cbf-8996.c
++++ b/drivers/clk/qcom/clk-cbf-8996.c
+@@ -249,7 +249,6 @@ static void qcom_msm8996_cbf_icc_remove(struct platform_device *pdev)
+ 
+ 	icc_clk_unregister(provider);
+ }
+-#define qcom_msm8996_cbf_icc_sync_state icc_sync_state
+ #else
+ static int qcom_msm8996_cbf_icc_register(struct platform_device *pdev,  struct clk_hw *cbf_hw)
+ {
+@@ -258,7 +257,6 @@ static int qcom_msm8996_cbf_icc_register(struct platform_device *pdev,  struct c
+ 	return 0;
+ }
+ #define qcom_msm8996_cbf_icc_remove(pdev) { }
+-#define qcom_msm8996_cbf_icc_sync_state NULL
+ #endif
+ 
+ static int qcom_msm8996_cbf_probe(struct platform_device *pdev)
+@@ -349,7 +347,6 @@ static struct platform_driver qcom_msm8996_cbf_driver = {
+ 	.driver = {
+ 		.name = "qcom-msm8996-cbf",
+ 		.of_match_table = qcom_msm8996_cbf_match_table,
+-		.sync_state = qcom_msm8996_cbf_icc_sync_state,
+ 	},
+ };
+ 
+diff --git a/drivers/clk/qcom/gcc-ipq5332.c b/drivers/clk/qcom/gcc-ipq5332.c
+index 4625b447c235..042d2a8017a1 100644
+--- a/drivers/clk/qcom/gcc-ipq5332.c
++++ b/drivers/clk/qcom/gcc-ipq5332.c
+@@ -3307,7 +3307,6 @@ static struct platform_driver gcc_ipq5332_driver = {
+ 	.driver = {
+ 		.name = "gcc-ipq5332",
+ 		.of_match_table = gcc_ipq5332_match_table,
+-		.sync_state = icc_sync_state,
+ 	},
+ };
+ 
+diff --git a/drivers/clk/qcom/gcc-ipq5424.c b/drivers/clk/qcom/gcc-ipq5424.c
+index 32243e110b27..c606a22c80e9 100644
+--- a/drivers/clk/qcom/gcc-ipq5424.c
++++ b/drivers/clk/qcom/gcc-ipq5424.c
+@@ -3311,7 +3311,6 @@ static struct platform_driver gcc_ipq5424_driver = {
+ 	.driver = {
+ 		.name   = "qcom,gcc-ipq5424",
+ 		.of_match_table = gcc_ipq5424_match_table,
+-		.sync_state = icc_sync_state,
+ 	},
+ };
+ 
+diff --git a/drivers/clk/qcom/gcc-ipq9574.c b/drivers/clk/qcom/gcc-ipq9574.c
+index 6dc86e686de4..491e27f8d78a 100644
+--- a/drivers/clk/qcom/gcc-ipq9574.c
++++ b/drivers/clk/qcom/gcc-ipq9574.c
+@@ -4134,7 +4134,6 @@ static struct platform_driver gcc_ipq9574_driver = {
+ 	.driver = {
+ 		.name   = "qcom,gcc-ipq9574",
+ 		.of_match_table = gcc_ipq9574_match_table,
+-		.sync_state = icc_sync_state,
+ 	},
+ };
+ 
+diff --git a/drivers/clk/qcom/gcc-ipq9650.c b/drivers/clk/qcom/gcc-ipq9650.c
+index 8c09a757c11d..376a39e408ca 100644
+--- a/drivers/clk/qcom/gcc-ipq9650.c
++++ b/drivers/clk/qcom/gcc-ipq9650.c
+@@ -3536,7 +3536,6 @@ static struct platform_driver gcc_ipq9650_driver = {
+ 	.driver = {
+ 		.name   = "qcom,gcc-ipq9650",
+ 		.of_match_table = gcc_ipq9650_match_table,
+-		.sync_state = icc_sync_state,
+ 	},
+ };
+ 
+diff --git a/drivers/clk/qcom/nsscc-ipq5424.c b/drivers/clk/qcom/nsscc-ipq5424.c
+index 5893c7146180..23b9d37da550 100644
+--- a/drivers/clk/qcom/nsscc-ipq5424.c
++++ b/drivers/clk/qcom/nsscc-ipq5424.c
+@@ -1331,7 +1331,6 @@ static struct platform_driver nss_cc_ipq5424_driver = {
+ 		.name = "qcom,ipq5424-nsscc",
+ 		.of_match_table = nss_cc_ipq5424_match_table,
+ 		.pm = &nss_cc_ipq5424_pm_ops,
+-		.sync_state = icc_sync_state,
+ 	},
+ };
+ module_platform_driver(nss_cc_ipq5424_driver);
+diff --git a/drivers/clk/qcom/nsscc-ipq9574.c b/drivers/clk/qcom/nsscc-ipq9574.c
+index c8b11b04a7c2..05a4b517718b 100644
+--- a/drivers/clk/qcom/nsscc-ipq9574.c
++++ b/drivers/clk/qcom/nsscc-ipq9574.c
+@@ -3100,7 +3100,6 @@ static struct platform_driver nss_cc_ipq9574_driver = {
+ 		.name = "qcom,nsscc-ipq9574",
+ 		.of_match_table = nss_cc_ipq9574_match_table,
+ 		.pm = &nss_cc_ipq9574_pm_ops,
+-		.sync_state = icc_sync_state,
+ 	},
+ };
+ 

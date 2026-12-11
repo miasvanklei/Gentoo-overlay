@@ -1,0 +1,53 @@
+A single device node can be a provider for several kinds of resources
+(clocks, power domains, interconnects, ...) at once, but the driver
+core only allows a single sync_state callback per device. In preparation
+for allowing a shared sync_state callback to be installed, let's update
+icc_sync_state() so that it can be called for devices that are not
+interconnect providers. In that case, icc_sync_state() will return
+early.
+
+Signed-off-by: Brian Masney <bmasney@redhat.com>
+---
+ drivers/interconnect/core.c | 28 +++++++++++++++++++++++-----
+ 1 file changed, 23 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/interconnect/core.c b/drivers/interconnect/core.c
+index 802f07e806d5..88b9f5552587 100644
+--- a/drivers/interconnect/core.c
++++ b/drivers/interconnect/core.c
+@@ -1253,12 +1253,30 @@ void icc_sync_state(struct device *dev)
+ 	struct icc_node *n;
+ 	static int count;
+ 
+-	count++;
+-
+-	if (count < providers_count)
+-		return;
+-
+ 	mutex_lock(&icc_lock);
++
++	/*
++	 * icc_sync_state() may be called for any device, including ones that
++	 * are not interconnect providers. This happens when a device provides
++	 * several kinds of resources (clocks, power domains, interconnects,
++	 * ...) and a shared sync_state callback is used for all of them. Only
++	 * count devices that are actually registered interconnect providers,
++	 * otherwise unrelated devices would bump the counter and flip the
++	 * interconnect framework into its synced state too early.
++	 */
++	list_for_each_entry(p, &icc_providers, provider_list)
++		if (p->dev == dev)
++			goto found;
++
++	mutex_unlock(&icc_lock);
++	return;
++
++found:
++	if (++count < providers_count) {
++		mutex_unlock(&icc_lock);
++		return;
++	}
++
+ 	mutex_lock(&icc_bw_lock);
+ 	synced_state = true;
+ 	list_for_each_entry(p, &icc_providers, provider_list) {

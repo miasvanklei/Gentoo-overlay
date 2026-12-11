@@ -1,0 +1,34 @@
+Set in the core clk framework a sync_state callback of
+dev_shared_sync_state() for all clk providers so that unused clocks are
+disabled once all consumers of that device have probed.
+
+dev_shared_sync_state() is used instead of clk_sync_state() since a
+single device node can be a provider for several kinds of resources at
+once (clocks, interconnects, power domains, ...), but the driver core only
+allows a single sync_state callback per device. Rather than have each
+framework install its own (mutually exclusive) callback, the clk, icc and
+genpd subsystems all use this one shared callback.
+
+Signed-off-by: Brian Masney <bmasney@redhat.com>
+---
+ drivers/clk/clk.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/clk.c b/drivers/clk/clk.c
+index 2b983fcda3d6..574a2609a5f7 100644
+--- a/drivers/clk/clk.c
++++ b/drivers/clk/clk.c
+@@ -4556,8 +4556,12 @@ __clk_register(struct device *dev, struct device_node *np, struct clk_hw *hw)
+ 	core->dev = dev;
+ 	clk_pm_runtime_init(core);
+ 	core->of_node = np;
+-	if (dev && dev->driver)
++	if (dev && dev->driver) {
+ 		core->owner = dev->driver->owner;
++		if (dev_set_drv_sync_state(dev, dev_shared_sync_state))
++			dev_dbg(dev,
++				"already has a sync_state callback; it must call clk_sync_state() to disable unused clocks\n");
++	}
+ 	core->hw = hw;
+ 	core->flags = init->flags;
+ 	core->num_parents = init->num_parents;

@@ -1,0 +1,39 @@
+Set in the core pmdomain framework a sync_state callback of
+dev_shared_sync_state() instead of genpd_sync_state() for all pmdomain
+drivers once all consumers of that device have probed.
+
+dev_shared_sync_state() is used instead of genpd_sync_state() since a
+single device node can be a provider for several kinds of resources at
+once (clocks, interconnects, power domains, ...), but the driver core only
+allows a single sync_state callback per device. Rather than have each
+framework install its own (mutually exclusive) callback, the clk, icc and
+genpd subsystems all use this one shared callback.
+
+Signed-off-by: Brian Masney <bmasney@redhat.com>
+---
+ drivers/pmdomain/core.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
+index fb40827895df..737ee89f849b 100644
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -2816,7 +2816,7 @@ int of_genpd_add_provider_simple(struct device_node *np,
+ 		genpd->sync_state = GENPD_SYNC_STATE_SIMPLE;
+ 		device_set_node(&genpd->dev, fwnode);
+ 	} else {
+-		dev_set_drv_sync_state(dev, genpd_sync_state);
++		dev_set_drv_sync_state(dev, dev_shared_sync_state);
+ 	}
+ 
+ 	put_device(dev);
+@@ -2890,7 +2890,7 @@ int of_genpd_add_provider_onecell(struct device_node *np,
+ 	if (!dev)
+ 		sync_state = true;
+ 	else
+-		dev_set_drv_sync_state(dev, genpd_sync_state);
++		dev_set_drv_sync_state(dev, dev_shared_sync_state);
+ 
+ 	put_device(dev);
+ 
+

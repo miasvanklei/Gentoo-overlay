@@ -35,10 +35,6 @@ RDEPEND="${DEPEND}
 
 S="${WORKDIR}/${PN}-v${PV}"
 
-PATCHES=(
-	"${FILESDIR}/fix-show-virtual-keyboard-on-text-edit.patch"
-)
-
 pkg_postinst() {
 	xdg_icon_cache_update
 	xdg_mimeinfo_database_update
