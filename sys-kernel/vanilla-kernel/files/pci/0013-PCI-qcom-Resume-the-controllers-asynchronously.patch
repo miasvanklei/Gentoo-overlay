@@ -1,0 +1,36 @@
+On resume, dw_pcie_resume_noirq() initialises each controller again and
+waits for its link, which takes about a second when nothing is
+connected. The controllers resume one after another, so on SC8280XP
+with three empty slots this adds about 3.5 s to every resume.
+
+Enable asynchronous suspend and resume for the controllers so that they
+wait for their links in parallel. Ordering against the devices below
+them and against device link suppliers is still enforced by the PM
+core.
+
+On a Radxa Dragon Q8B this cuts the time from a Wake-on-LAN packet to
+the network being back from 9.7 s to 6.8 s.
+
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+---
+ drivers/pci/controller/dwc/pcie-qcom.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index e1ea80fd5eec54..0698fa9e230b19 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -2198,6 +2198,13 @@ static int qcom_pcie_probe(struct platform_device *pdev)
+ 		return -ENODATA;
+ 	}
+ 
++	/*
++	 * Resuming a controller retrains its link and waits up to about a
++	 * second for it, also when nothing is connected. Let the controllers
++	 * resume in parallel instead of one after another.
++	 */
++	device_enable_async_suspend(dev);
++
+ 	pm_runtime_enable(dev);
+ 	ret = pm_runtime_get_sync(dev);
+ 	if (ret < 0)
