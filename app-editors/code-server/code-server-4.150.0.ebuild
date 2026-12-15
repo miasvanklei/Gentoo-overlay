@@ -86,6 +86,7 @@ BDEPEND="
 "
 RDEPEND="
 	${DEPEND}
+	dev-libs/openssl-compat:3
 	net-libs/nodejs:0/24[npm,ssl]
 "
 
