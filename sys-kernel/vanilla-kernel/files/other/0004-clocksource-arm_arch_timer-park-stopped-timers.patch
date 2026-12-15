@@ -1,49 +1,206 @@
-When a clockevent is shut down, the timer is disabled and its CVAL is
-left at the last programmed deadline, which is in the past.
+Replace two overlapping workarounds with one, so that idle CPUs on
+X1E80100/X1P42100 keep a far timer deadline for the firmware both under
+Gunyah (EL1, virtual timer) and with Linux at EL2 (physical or
+hypervisor timer):
 
-On Qualcomm X1E the secure firmware derives the APSS wake-up deadline for
-cluster/system power collapse from the timer the kernel ticks on, and
-reads its CVAL even when the timer is disabled. With the tick frozen in
-s2idle, PSCI CPU_SUSPEND for the system state (DRIPS) then returns
-success within 5 us, thousands of times per second, and the SoC never
-sleeps: no DDR LPM, no CX collapse. This shows up when Linux owns EL2
-(booted at EL2 via slbounce) and ticks on the physical timer itself:
-CNTP under nVHE, CNTHP under VHE.
+ - Anthony Ruhier's
+   commit 2e68542 ("clocksource/arm_arch_timer: park stopped timers")
+   changes arch_timer_shutdown() to leave the timer enabled but masked,
+   with CVAL at 2^55 - 1. That makes TZ/PSCI collapse at EL2, but it is
+   global (all arm/arm64 platforms) and Gunyah ignores a masked virtual
+   timer, so it does nothing at EL1. It also uses BIT(width - 1), which
+   is a shift past the end of unsigned long on 32-bit ARM builds of this
+   driver.
 
-Instead of disabling the timer on shutdown, leave it enabled but masked,
-with CVAL set to the largest positive value of the minimum counter width
-(2^55 - 1 for 56 bits, ~59 years at 19.2 MHz). set_next_event() already
-clears IT_MASK and reprograms CVAL, so re-arming is unchanged.
+ - Nicola Nicodemo's
+   commit 91fe162 ("clocksource/drivers/arm_arch_timer: keep a far deadline on idle CPUs under Gunyah (book4)")
+   arms an enabled and unmasked virtual timer at CPU_PM_ENTER and
+   restores CTRL at CPU_PM_EXIT, but only at EL1 on the virtual timer,
+   and with a relative deadline of cntvct + max_delta_ticks / 2. It is
+   extended to qcom,x1p42100 by Stewings' commit 155743c
+   ("clocksource/drivers/arm_arch_timer: idle deadline also on qcom,x1p42100 (Purwa)").
 
-The firmware rejects a CVAL with bit 55 set: parking at 2^N - 1 works for
-N = 50, 53 and 55, but N = 56 (the full counter width) gets no
-DRIPS/CXSD/AOSD at all, as if the value were sign-extended and already
-expired. Hence BIT(width - 1) - 1 rather than BIT(width) - 1.
+Restore arch_timer_shutdown() to its upstream form and do it all in the
+CPU_PM notifier instead. There, local interrupts are off until
+CPU_PM_EXIT, so unmasking the timer for the length of the idle state is
+safe, and the clock event device is left alone on every other platform
+and on every other path that shuts it down (hotplug, clock event device
+switch, ...).
 
-Tested on a Lenovo Yoga Slim 7x (X1E80100), VHE: s2idle with DDR LPM,
-CXSD and AOSD at 99.9% of the suspend.
+At CPU_PM_ENTER, unless the timer is already enabled and unmasked, save
+CTRL, program CVAL to BIT_ULL(arch_counter_get_width() - 1) - 1 (2^55 - 1
+for the usual 56-bit counter, ~59 years at 19.2 MHz) and then write
+CTRL = ENABLE. CVAL is written first so that a stale CVAL in the past can
+not raise an interrupt. CPU_PM_EXIT and CPU_PM_ENTER_FAILED restore CTRL.
 
-Link: https://github.com/justririll/x1e-sleep/blob/main/modules/el1tmr/el1tmr.c
-Author: Anthony Ruhier <aruhier@mailbox.org>
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+The value is absolute, the same 2^55 - 1 that Anthony measured at EL2.
+Both reports agree on the limits: a CVAL with bit 55 set (read as
+negative, i.e. expired) does not work at EL2, and a compare value beyond
+the 56-bit counter does not work under Gunyah. 2^55 - 1 is within both.
+
+The timer used follows __arch_timer_setup(): the virtual timer for
+ARCH_TIMER_VIRT_PPI and ARCH_TIMER_HYP_VIRT_PPI, the physical one for
+ARCH_TIMER_PHYS_{SECURE,NONSECURE}_PPI and ARCH_TIMER_HYP_PPI. Gating
+stays on of_machine_compatible_match() for qcom,x1e80100 and
+qcom,x1p42100, as before.
+
+Behavioural changes to be aware of: at EL2 the timer is now parked only
+while in a cpuidle/suspend state that goes through cpu_pm_enter(), not
+after every clock event shutdown, and it is enabled and unmasked while
+parked, not masked. Idle states that do not call cpu_pm_enter() (e.g.
+PSCI retention states) are not affected.
+
+Compile tested (arm64, W=1) only; not yet run on EL1 or EL2 hardware.
+
+Link: https://lore.kernel.org/linux-arm-kernel/20261122-x1e-arch-timer-park-v1-1-c26dc527c71f@mailbox.org/
+Suggested-by: Anthony Ruhier <aruhier@mailbox.org>
+Suggested-by: Nicola Nicodemo <nicola084@gmail.com>
+Assisted-by: Grok Bot
 
 diff --git a/drivers/clocksource/arm_arch_timer.c b/drivers/clocksource/arm_arch_timer.c
-index 7b4a98df6962..0fea3c5960cb 100644
+index cc9a8b399004..a8fb9c4d58c4 100644
 --- a/drivers/clocksource/arm_arch_timer.c
 +++ b/drivers/clocksource/arm_arch_timer.c
-@@ -594,11 +594,10 @@ static irqreturn_t arch_timer_handler_phys(int irq, void *dev_id)
- static __always_inline int arch_timer_shutdown(const int access,
- 					       struct clock_event_device *clk)
- {
--	unsigned long ctrl;
--
--	ctrl = arch_timer_reg_read_cp15(access, ARCH_TIMER_REG_CTRL);
--	ctrl &= ~ARCH_TIMER_CTRL_ENABLE;
--	arch_timer_reg_write_cp15(access, ARCH_TIMER_REG_CTRL, ctrl);
-+	arch_timer_reg_write_cp15(access, ARCH_TIMER_REG_CTRL,
-+				  ARCH_TIMER_CTRL_ENABLE | ARCH_TIMER_CTRL_IT_MASK);
-+	arch_timer_reg_write_cp15(access, ARCH_TIMER_REG_CVAL,
-+				  BIT(arch_counter_get_width() - 1) - 1);
+@@ -966,6 +966,121 @@ static int arch_timer_dying_cpu(unsigned int cpu)
  
- 	return 0;
+ #ifdef CONFIG_CPU_PM
+ static DEFINE_PER_CPU(unsigned long, saved_cntkctl);
++
++/*
++ * On some Qualcomm SoCs (X1E80100, X1P42100), the firmware only lets a CPU
++ * power down, and with it the cluster and the SoC, if the timer the kernel
++ * ticks on holds a far-away deadline to wake up for:
++ *
++ *  - Under Gunyah (EL1, virtual timer), the hypervisor counts a vCPU timer
++ *    only if it is enabled and unmasked, and programs its low-power timer
++ *    from the next timeout.
++ *
++ *  - With Linux at EL2 (physical or hypervisor timer), TZ/PSCI derives the
++ *    APSS wake-up deadline from the CVAL of that timer, even if the timer
++ *    is disabled. A stale CVAL in the past makes the system-level PSCI
++ *    CPU_SUSPEND return immediately, over and over.
++ *
++ * A CPU that goes idle with nothing to wait for has had its clock event
++ * device shut down (NOHZ, the broadcast device, the frozen tick of
++ * suspend-to-idle), which leaves the timer disabled with whatever CVAL it
++ * had. In suspend-to-idle that is every CPU, and the SoC never sleeps.
++ *
++ * Give such a CPU a deadline of 2^(counter width - 1) - 1 ticks, an
++ * absolute CVAL of 2^55 - 1 for the usual 56-bit counter (~59 years at
++ * 19.2 MHz), enabled and unmasked, for as long as it is in the idle state.
++ * Neither a CVAL with the top bit of the counter width set (the value
++ * reads as negative, i.e. already expired) nor a deadline beyond the
++ * counter width is accepted by the firmware, so this is the largest value
++ * that works. Interrupts are disabled from CPU_PM_ENTER to CPU_PM_EXIT,
++ * so should the deadline ever be reached, the timer is back in its
++ * previous state before the interrupt can be taken.
++ *
++ * CVAL is programmed before CTRL, so that an old CVAL in the past can not
++ * raise a spurious interrupt when the timer is enabled.
++ */
++static int arch_timer_park_access __ro_after_init = -1;
++static DEFINE_PER_CPU(unsigned long, park_saved_ctrl);
++static DEFINE_PER_CPU(bool, park_armed);
++
++static __always_inline void arch_timer_park_enter(const int access)
++{
++	unsigned long ctrl;
++
++	ctrl = arch_timer_reg_read_cp15(access, ARCH_TIMER_REG_CTRL);
++	if ((ctrl & ARCH_TIMER_CTRL_ENABLE) && !(ctrl & ARCH_TIMER_CTRL_IT_MASK))
++		return;
++
++	__this_cpu_write(park_saved_ctrl, ctrl);
++	__this_cpu_write(park_armed, true);
++
++	arch_timer_reg_write_cp15(access, ARCH_TIMER_REG_CVAL,
++				  BIT_ULL(arch_counter_get_width() - 1) - 1);
++	arch_timer_reg_write_cp15(access, ARCH_TIMER_REG_CTRL,
++				  ARCH_TIMER_CTRL_ENABLE);
++}
++
++static __always_inline void arch_timer_park_exit(const int access)
++{
++	if (!__this_cpu_read(park_armed))
++		return;
++
++	arch_timer_reg_write_cp15(access, ARCH_TIMER_REG_CTRL,
++				  __this_cpu_read(park_saved_ctrl));
++	__this_cpu_write(park_armed, false);
++}
++
++static void arch_timer_park_idle_enter(void)
++{
++	if (arch_timer_park_access == ARCH_TIMER_VIRT_ACCESS)
++		arch_timer_park_enter(ARCH_TIMER_VIRT_ACCESS);
++	else if (arch_timer_park_access == ARCH_TIMER_PHYS_ACCESS)
++		arch_timer_park_enter(ARCH_TIMER_PHYS_ACCESS);
++}
++
++static void arch_timer_park_idle_exit(void)
++{
++	if (arch_timer_park_access == ARCH_TIMER_VIRT_ACCESS)
++		arch_timer_park_exit(ARCH_TIMER_VIRT_ACCESS);
++	else if (arch_timer_park_access == ARCH_TIMER_PHYS_ACCESS)
++		arch_timer_park_exit(ARCH_TIMER_PHYS_ACCESS);
++}
++
++static void __init arch_timer_park_init(void)
++{
++	/*
++	 * Qualcomm SoCs whose firmware has been seen to behave this way,
++	 * under Gunyah at EL1 as well as with Linux at EL2.
++	 */
++	static const char * const needs_park[] __initconst = {
++		"qcom,x1e80100",
++		"qcom,x1p42100",
++		"qcom,sc8280xp",
++		NULL
++	};
++
++	if (!of_machine_compatible_match(needs_park))
++		return;
++
++	/* The same mapping as in __arch_timer_setup() */
++	switch (arch_timer_uses_ppi) {
++	case ARCH_TIMER_VIRT_PPI:
++	case ARCH_TIMER_HYP_VIRT_PPI:
++		arch_timer_park_access = ARCH_TIMER_VIRT_ACCESS;
++		break;
++	case ARCH_TIMER_PHYS_SECURE_PPI:
++	case ARCH_TIMER_PHYS_NONSECURE_PPI:
++	case ARCH_TIMER_HYP_PPI:
++		arch_timer_park_access = ARCH_TIMER_PHYS_ACCESS;
++		break;
++	default:
++		return;
++	}
++
++	pr_info("idle CPUs keep a far timer deadline for the firmware (%s timer)\n",
++		arch_timer_park_access == ARCH_TIMER_VIRT_ACCESS ? "virtual" : "physical");
++}
++
+ static int arch_timer_cpu_pm_notify(struct notifier_block *self,
+ 				    unsigned long action, void *hcpu)
+ {
+@@ -973,7 +1088,11 @@ static int arch_timer_cpu_pm_notify(struct notifier_block *self,
+ 		__this_cpu_write(saved_cntkctl, arch_timer_get_cntkctl());
+ 
+ 		cpumask_clear_cpu(smp_processor_id(), &evtstrm_available);
++
++		arch_timer_park_idle_enter();
+ 	} else if (action == CPU_PM_ENTER_FAILED || action == CPU_PM_EXIT) {
++		arch_timer_park_idle_exit();
++
+ 		arch_timer_set_cntkctl(__this_cpu_read(saved_cntkctl));
+ 
+ 		if (arch_timer_have_evtstrm_feature())
+@@ -988,6 +1107,8 @@ static struct notifier_block arch_timer_cpu_pm_notifier = {
+ 
+ static int __init arch_timer_cpu_pm_init(void)
+ {
++	arch_timer_park_init();
++
+ 	return cpu_pm_register_notifier(&arch_timer_cpu_pm_notifier);
  }
+ 
