@@ -20,14 +20,16 @@ new file mode 100644
 index 0000000..48b76de
 --- /dev/null
 +++ b/ucm2/Qualcomm/sc8280xp/NTMER-TW220-HiFi.conf
-@@ -0,0 +1,46 @@
-+# Use case configuration for LenovoX13s.
-+# Author: Srinivas Kandagatla <srinivas.kandagatla@linaro.org>
+@@ -0,0 +1,68 @@
++# Use case configuration for ntmer tw220.
++# Author: Mias van Klei <miasvanklei@outlook.com>
 +
 +SectionVerb {
 +	EnableSequence [
 +		cset "name='WSA_CODEC_DMA_RX_0 Audio Mixer MultiMedia1' 1"
-+		cset "name='MultiMedia2 Mixer VA_CODEC_DMA_TX_0' 1"
++		cset "name='RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2' 1"
++		cset "name='DISPLAY_PORT_RX_0 Audio Mixer MultiMedia3' 1"
++		cset "name='DISPLAY_PORT_RX_1 Audio Mixer MultiMedia4' 1"
 +	]
 +
 +	Include.wsae.File "/codecs/wsa883x/DefaultEnableSeq.conf"
@@ -50,6 +52,26 @@ index 0000000..48b76de
 +		PlaybackPCM "hw:${CardId},0"
 +		PlaybackMixer "default:${CardId}"
 +		PlaybackMixerElem "Speakers"
++	}
++}
++
++SectionDevice."HDMI0" {
++	Comment "USB/DisplayPort 0 playback"
++
++	Value {
++		PlaybackPriority 50
++		PlaybackPCM "hw:${CardId},2"
++		JackControl "DP0 Jack"
++	}
++}
++
++SectionDevice."HDMI1" {
++	Comment "USB/DisplayPort 1 playback"
++
++	Value {
++		PlaybackPriority 50
++		PlaybackPCM "hw:${CardId},3"
++		JackControl "DP1 Jack"
 +	}
 +}
 +
@@ -93,7 +115,7 @@ diff --git a/ucm2/Qualcomm/sc8280xp/sc8280xp.conf b/ucm2/Qualcomm/sc8280xp/sc828
 index cb37c58..6be5002 100644
 --- a/ucm2/Qualcomm/sc8280xp/sc8280xp.conf
 +++ b/ucm2/Qualcomm/sc8280xp/sc8280xp.conf
-@@ -1,11 +1,22 @@
+@@ -1,11 +1,21 @@
  Syntax 4
  
 +Define.DMI_info "${sys:devices/virtual/dmi/id/board_vendor}-${sys:devices/virtual/dmi/id/product_family}-${sys:devices/virtual/dmi/id/board_name}"
@@ -115,6 +137,5 @@ index cb37c58..6be5002 100644
 +		String "${var:DMI_info}"
 +		Regex "Ntmer.*Robo.*"
 +	}
-+	True.Include.x13s.File "/Qualcomm/sc8280xp/NTMER-TW220.conf"
-+	False.Error "SC8280XP - ${var:DMI_info}  model not supported"
++	True.Include.tw220.File "/Qualcomm/sc8280xp/NTMER-TW220.conf"
  }
