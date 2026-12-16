@@ -11,7 +11,7 @@
  dtb-$(CONFIG_ARCH_QCOM)	+= sdm450-motorola-ali.dtb
 --- /dev/null
 +++ b/arch/arm64/boot/dts/qcom/sc8280xp-ntmer-tw220.dts
-@@ -0,0 +1,1678 @@
+@@ -0,0 +1,1711 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +/*
 + * Copyright (c) 2021, The Linux Foundation. All rights reserved.
@@ -843,8 +843,8 @@
 +
 +			vreg_l3q: ldo3 {
 +				regulator-name = "vreg_l3q";
-+				regulator-min-microvolt = <2800000>;
-+				regulator-max-microvolt = <2800000>;
++				regulator-min-microvolt = <1800000>;
++				regulator-max-microvolt = <1800000>;
 +			};
 +
 +			vreg_l4q: ldo4 {
@@ -1155,12 +1155,45 @@
 +
 +	va-dai-link {
 +		link-name = "VA Capture";
++
 +		cpu {
 +			sound-dai = <&q6apmbedai VA_CODEC_DMA_TX_0>;
 +		};
 +
 +		codec {
 +			sound-dai = <&vamacro 0>;
++		};
++
++		platform {
++			sound-dai = <&q6apm>;
++		};
++	};
++
++	displayport-0-dai-link {
++		link-name = "DisplayPort0 Playback";
++
++		cpu {
++			sound-dai = <&q6apmbedai DISPLAY_PORT_RX_0>;
++		};
++
++		codec {
++			sound-dai = <&mdss_dp0>;
++		};
++
++		platform {
++			sound-dai = <&q6apm>;
++		};
++	};
++
++	displayport-1-dai-link {
++		link-name = "DisplayPort1 Playback";
++
++		cpu {
++			sound-dai = <&q6apmbedai DISPLAY_PORT_RX_1>;
++		};
++
++		codec {
++			sound-dai = <&mdss_dp1>;
 +		};
 +
 +		platform {
@@ -1634,13 +1667,13 @@
 +	};
 +
 +	usb0_sbu_default: usb0-sbu-state {
-+                control-pins {
-+                        pins = "gpio167";
-+                        function = "gpio";
-+                        bias-pull-up;
-+                        drive-strength = <2>;
-+                        output-high;
-+                };
++		control-pins {
++			pins = "gpio167";
++			function = "gpio";
++			bias-pull-up;
++			drive-strength = <2>;
++			output-high;
++		};
 +
 +		oe-n-pins {
 +			pins = "gpio101";
@@ -1659,13 +1692,13 @@
 +	};
 +
 +	usb1_sbu_default: usb1-sbu-state {
-+                control-pins {
-+                        pins = "gpio50";
-+                        function = "gpio";
-+                        bias-pull-up;
-+                        drive-strength = <2>;
-+                        output-high;
-+                };
++		control-pins {
++			pins = "gpio50";
++			function = "gpio";
++			bias-pull-up;
++			drive-strength = <2>;
++			output-high;
++		};
 +
 +		oe-n-pins {
 +			pins = "gpio48";
