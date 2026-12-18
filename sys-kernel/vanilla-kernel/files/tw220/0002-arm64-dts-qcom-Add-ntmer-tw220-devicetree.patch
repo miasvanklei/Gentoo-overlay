@@ -9,9 +9,9 @@
  dtb-$(CONFIG_ARCH_QCOM)	+= sda660-inforce-ifc6560.dtb
  dtb-$(CONFIG_ARCH_QCOM)	+= sdm450-lenovo-tbx605f.dtb
  dtb-$(CONFIG_ARCH_QCOM)	+= sdm450-motorola-ali.dtb
---- /dev/null
-+++ b/arch/arm64/boot/dts/qcom/sc8280xp-ntmer-tw220.dts
-@@ -0,0 +1,1711 @@
+--- /dev/null	2026-12-18 15:44:17.403152343 +0100
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-ntmer-tw220.dts	2026-12-18 16:52:14.425674367 +0100
+@@ -0,0 +1,1716 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +/*
 + * Copyright (c) 2021, The Linux Foundation. All rights reserved.
@@ -29,6 +29,7 @@
 +#include <dt-bindings/input/gpio-keys.h>
 +#include <dt-bindings/input/input.h>
 +#include <dt-bindings/leds/common.h>
++#include <dt-bindings/media/video-interface-devices.h>
 +#include <dt-bindings/regulator/qcom,rpmh-regulator.h>
 +#include <dt-bindings/phy/phy.h>
 +
@@ -238,20 +239,24 @@
 +		regulator-always-on;
 +	};
 +
-+	/* Experimental: PMIC GPIO functions and panel supply wiring need confirmation. */
 +	vreg_panel_avdd: regulator-panel-avdd {
 +		compatible = "regulator-fixed";
++
 +		regulator-name = "vreg_panel_avdd";
++
 +		gpio = <&pmc8280_1_gpios 8 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
++
 +		startup-delay-us = <5000>;
 +	};
 +
 +	vreg_panel_elvdd: regulator-panel-elvdd {
 +		compatible = "regulator-fixed";
 +		regulator-name = "vreg_panel_elvdd";
++
 +		gpio = <&pmc8280_1_gpios 9 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
++
 +		startup-delay-us = <5000>;
 +	};
 +
@@ -670,7 +675,7 @@
 +};
 +
 +&dispcc0 {
-+	status = "okay";
++        status = "okay";
 +};
 +
 +&gpi_dma0 {
@@ -736,7 +741,6 @@
 +		elvdd-supply = <&vreg_panel_elvdd>;
 +
 +		reset-gpios = <&tlmm 109 GPIO_ACTIVE_LOW>;
-+		/* Experimental: GPIO 55's function and mode GPIO need confirmation. */
 +		enable-gpios = <&tlmm 55 GPIO_ACTIVE_HIGH>;
 +		mode-gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
 +
@@ -950,6 +954,7 @@
 +		vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
 +
 +		qcom,calibration-variant = "NTM_TW220";
++		local-mac-address = [ D0 96 86 61 07 CF ];
 +	};
 +};
 +
@@ -1177,7 +1182,7 @@
 +		};
 +
 +		codec {
-+			sound-dai = <&mdss_dp0>;
++			sound-dai = <&mdss0_dp0>;
 +		};
 +
 +		platform {
@@ -1193,7 +1198,7 @@
 +		};
 +
 +		codec {
-+			sound-dai = <&mdss_dp1>;
++			sound-dai = <&mdss0_dp1>;
 +		};
 +
 +		platform {
@@ -1248,7 +1253,7 @@
 +		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
 +		vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
 +
-+		local-bd-address = [ 00 11 22 33 44 55 ];
++		local-bd-address = [ D0 96 86 61 0C E3 ];
 +		max-speed = <3200000>;
 +	};
 +};
