@@ -9,9 +9,9 @@
  dtb-$(CONFIG_ARCH_QCOM)	+= sda660-inforce-ifc6560.dtb
  dtb-$(CONFIG_ARCH_QCOM)	+= sdm450-lenovo-tbx605f.dtb
  dtb-$(CONFIG_ARCH_QCOM)	+= sdm450-motorola-ali.dtb
---- /dev/null	2026-12-18 15:44:17.403152343 +0100
-+++ b/arch/arm64/boot/dts/qcom/sc8280xp-ntmer-tw220.dts	2026-12-18 16:52:14.425674367 +0100
-@@ -0,0 +1,1716 @@
+--- /dev/null	2026-12-21 15:55:52.062528999 +0100
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-ntmer-tw220.dts	2026-12-21 16:16:14.697276020 +0100
+@@ -0,0 +1,1715 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +/*
 + * Copyright (c) 2021, The Linux Foundation. All rights reserved.
@@ -180,20 +180,6 @@
 +		};
 +	};
 +
-+	vreg_wsa: regulator-wsa {
-+		compatible = "regulator-fixed";
-+
-+		regulator-name = "vreg_wsa";
-+		regulator-min-microvolt = <3600000>;
-+		regulator-max-microvolt = <3600000>;
-+
-+		gpio = <&tlmm 28 GPIO_ACTIVE_HIGH>;
-+		enable-active-high;
-+
-+		regulator-always-on;
-+		regulator-boot-on;
-+	};
-+
 +	vreg_ts_vddio: regulator-ts-vddio {
 +		compatible = "regulator-fixed";
 +
@@ -220,6 +206,8 @@
 +
 +		pinctrl-names = "default";
 +		pinctrl-0 = <&ts_avdd_en>;
++
++		vin-supply = <&vreg_misc_3p3>;
 +	};
 +
 +	vreg_misc_3p3: regulator-misc-3p3 {
@@ -236,18 +224,24 @@
 +		pinctrl-0 = <&misc_3p3_reg_en>;
 +
 +		regulator-boot-on;
-+		regulator-always-on;
 +	};
 +
 +	vreg_panel_avdd: regulator-panel-avdd {
 +		compatible = "regulator-fixed";
 +
 +		regulator-name = "vreg_panel_avdd";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
 +
 +		gpio = <&pmc8280_1_gpios 8 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
 +
++		pinctrl-names = "default";
++		pinctrl-0 = <&panel_avdd_reg_en>;
++
 +		startup-delay-us = <5000>;
++
++		regulator-boot-on;
 +	};
 +
 +	vreg_panel_elvdd: regulator-panel-elvdd {
@@ -258,6 +252,8 @@
 +		enable-active-high;
 +
 +		startup-delay-us = <5000>;
++
++		regulator-boot-on;
 +	};
 +
 +	vreg_nvme: regulator-nvme {
@@ -282,8 +278,6 @@
 +		regulator-name = "VPH_VCC3R9";
 +		regulator-min-microvolt = <3900000>;
 +		regulator-max-microvolt = <3900000>;
-+
-+		regulator-always-on;
 +	};
 +
 +	vreg_wlan: regulator-wlan {
@@ -488,7 +482,6 @@
 +			regulator-min-microvolt = <1800000>;
 +			regulator-max-microvolt = <1800000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
-+			regulator-always-on;
 +		};
 +
 +		vreg_s11b: smps11 {
@@ -559,7 +552,6 @@
 +			regulator-min-microvolt = <1880000>;
 +			regulator-max-microvolt = <1900000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
-+			regulator-always-on;
 +		};
 +
 +		vreg_l1c: ldo1 {
@@ -733,7 +725,7 @@
 +	status = "okay";
 +
 +	panel@0 {
-+		compatible = "ntmer,tw220-rm69380", "raydium,rm69380";
++		compatible = "sharp,rm69380";
 +		reg = <0>;
 +
 +		vddio-supply = <&vreg_l2b>;
@@ -1335,6 +1327,8 @@
 +};
 +
 +&usb_2 {
++	/delete-property/ wakeup-source;
++
 +	status = "okay";
 +};
 +
@@ -1421,6 +1415,11 @@
 +		power-source = <1>;
 +		input-enable;
 +		bias-pull-up;
++	};
++
++	panel_avdd_reg_en: panel-avdd-reg-en-state {
++		pins = "gpio8";
++		function = "normal";
 +	};
 +};
 +
