@@ -26,7 +26,6 @@ DEPEND="${RDEPEND}"
 PATCHES=(
 	"${FILESDIR}"/0001-surfacepro12-add-displayport.patch
 	"${FILESDIR}"/0002-add-ntmer-tw220.patch
-
 )
 
 src_install() {
