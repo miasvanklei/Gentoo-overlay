@@ -1,0 +1,60 @@
+The DP controller selects peripheral-update mode for PPS and SDP packets,
+but DPU requests a peripheral flush only during encoder enable and only for
+YUV420. RGB DSC therefore misses the flush, and clearing pending masks also
+drops the request for later frame commits.
+
+Issue an additional request from the common physical-encoder flush path and
+derive it from the committed encoder DSC state and connector mode. This
+covers DP DSC and YUV420 on every frame commit, including MST connectors,
+while preserving the existing enable-time request and leaving DSI and
+writeback unchanged.
+
+Signed-off-by: Balaji Kalkonda <balaji.kalkonda@oss.qualcomm.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index 0d1f9a982cba..62b061f6379b 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -14,6 +14,7 @@
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_crtc.h>
++#include <drm/drm_edid.h>
+ #include <drm/drm_file.h>
+ #include <drm/drm_probe_helper.h>
+ #include <drm/drm_framebuffer.h>
+@@ -272,6 +273,19 @@ bool dpu_encoder_needs_periph_flush(struct dpu_encoder_phys *phys_enc)
+ 	       msm_dp_needs_periph_flush(priv->kms->dp[disp_info->h_tile_instance[0]], mode);
+ }
+ 
++static bool dpu_encoder_needs_commit_periph_flush(struct dpu_encoder_phys *phys_enc)
++{
++	struct dpu_encoder_virt *dpu_enc = to_dpu_encoder_virt(phys_enc->parent);
++
++	if (!phys_enc->hw_intf || phys_enc->hw_intf->cap->type != INTF_DP)
++		return false;
++
++	return dpu_enc->dsc ||
++		(dpu_enc->connector &&
++		 drm_mode_is_420_only(&dpu_enc->connector->display_info,
++				      &phys_enc->cached_mode));
++}
++
+ /**
+  * dpu_encoder_is_widebus_enabled - return bool value if widebus is enabled
+  * @drm_enc:    Pointer to previously created drm encoder structure
+@@ -1688,6 +1702,10 @@ static void _dpu_encoder_trigger_flush(struct drm_encoder *drm_enc,
+ 		return;
+ 	}
+ 
++	/* DP PPS and SDP updates need a peripheral flush on each commit. */
++	if (ctl->ops.update_pending_flush_periph &&
++	    dpu_encoder_needs_commit_periph_flush(phys))
++		ctl->ops.update_pending_flush_periph(ctl, phys->hw_intf->idx);
+ 
+ 	if (extra_flush_bits && ctl->ops.update_pending_flush)
+ 		ctl->ops.update_pending_flush(ctl, extra_flush_bits);
+

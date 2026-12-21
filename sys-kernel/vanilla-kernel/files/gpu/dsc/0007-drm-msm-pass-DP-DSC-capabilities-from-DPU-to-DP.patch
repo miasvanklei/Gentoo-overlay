@@ -1,0 +1,105 @@
+DSC support needs information from both display blocks. DPU owns the
+source DSC encoder resources, while DP owns sink capability discovery and
+mode selection.
+
+Add a narrow interface for DPU to publish its DSC encoder count and
+input-width limit to DP. Provide a matching stub when MSM DP is disabled.
+
+Signed-off-by: Balaji Kalkonda <balaji.kalkonda@oss.qualcomm.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h | 3 +++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c        | 3 +++
+ drivers/gpu/drm/msm/dp/dp_display.h            | 2 ++
+ drivers/gpu/drm/msm/dp/dp_drm.c                | 6 ++++++
+ drivers/gpu/drm/msm/msm_drv.h                  | 6 ++++++
+ 5 files changed, 20 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h
+index f45faf87333e..58e855becab4 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h
+@@ -24,6 +24,9 @@
+ #define DPU_MAX_IMG_WIDTH 0x3fff
+ #define DPU_MAX_IMG_HEIGHT 0x3fff
+ 
++/* Conservative input-width limit for one DPU hard DSC encoder. */
++#define DPU_MAX_DSC_ENCODER_WIDTH 2560
++
+ #define CRTC_DUAL_MIXERS	2
+ 
+ #define MAX_XIN_COUNT 16
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index f8175319c2db..6a4e6fa0b1b1 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -686,6 +686,9 @@ static int _dpu_kms_initialize_displayport(struct drm_device *dev,
+ 		}
+ 
+ 		yuv_supported = !!dpu_kms->catalog->cdm;
++		if (dpu_kms->catalog->dsc_count)
++			msm_dp_set_dsc_caps(priv->kms->dp[i], dpu_kms->catalog->dsc_count,
++					    DPU_MAX_DSC_ENCODER_WIDTH);
+ 		rc = msm_dp_modeset_init(priv->kms->dp[i], dev, encoder, yuv_supported);
+ 		if (rc) {
+ 			DPU_ERROR("modeset_init failed for DP, rc = %d\n", rc);
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.h b/drivers/gpu/drm/msm/dp/dp_display.h
+index ee7ef45f5527..8a7c60b3d8c6 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.h
++++ b/drivers/gpu/drm/msm/dp/dp_display.h
+@@ -7,6 +7,7 @@
+ #define _DP_DISPLAY_H_
+ 
+ #include "dp_panel.h"
++#include "dp_dsc.h"
+ #include "disp/msm_disp_snapshot.h"
+ 
+ #define DP_MAX_PIXEL_CLK_KHZ	675000
+@@ -28,6 +29,7 @@ struct msm_dp {
+ 
+ 	struct msm_dp_audio *msm_dp_audio;
+ 	bool psr_supported;
++	struct msm_dp_dsc_caps dsc_caps;
+ };
+ 
+ int msm_dp_display_get_modes(struct msm_dp *msm_dp_display);
+diff --git a/drivers/gpu/drm/msm/dp/dp_drm.c b/drivers/gpu/drm/msm/dp/dp_drm.c
+index c1e4147bfef1..269742827fbc 100644
+--- a/drivers/gpu/drm/msm/dp/dp_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_drm.c
+@@ -95,6 +95,12 @@ static enum drm_mode_status msm_dp_bridge_mode_valid(struct drm_bridge *drm_brid
+ 	return msm_dp_display_mode_valid(dp, info, mode);
+ }
+ 
++void msm_dp_set_dsc_caps(struct msm_dp *dp, u8 num_encoders, u16 max_input_width)
++{
++	dp->dsc_caps.num_encoders = num_encoders;
++	dp->dsc_caps.max_input_width = max_input_width;
++}
++
+ static const struct drm_bridge_funcs msm_dp_bridge_ops = {
+ 	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
+ 	.atomic_destroy_state   = drm_atomic_helper_bridge_destroy_state,
+diff --git a/drivers/gpu/drm/msm/msm_drv.h b/drivers/gpu/drm/msm/msm_drv.h
+index f922fb3739eb..14ac477b8f6f 100644
+--- a/drivers/gpu/drm/msm/msm_drv.h
++++ b/drivers/gpu/drm/msm/msm_drv.h
+@@ -350,6 +350,7 @@ static inline const char *msm_dsi_get_te_source(struct msm_dsi *msm_dsi)
+ 
+ struct msm_dp;
+ #ifdef CONFIG_DRM_MSM_DP
++void msm_dp_set_dsc_caps(struct msm_dp *dp, u8 num_encoders, u16 max_input_width);
+ int __init msm_dp_register(void);
+ void __exit msm_dp_unregister(void);
+ int msm_dp_modeset_init(struct msm_dp *dp_display, struct drm_device *dev,
+@@ -374,6 +375,11 @@ void msm_dp_mst_atomic_wait_for_dependencies(struct drm_atomic_commit *state);
+ int msm_dp_mst_atomic_setup_commit(struct drm_atomic_commit *state);
+ 
+ #else
++static inline void msm_dp_set_dsc_caps(struct msm_dp *dp, u8 num_encoders,
++				       u16 max_input_width)
++{
++}
++
+ static inline int __init msm_dp_register(void)
+ {
+ 	return -EINVAL;
