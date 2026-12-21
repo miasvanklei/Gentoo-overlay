@@ -6,14 +6,14 @@ index 7a520b4d60fe..722aeec6d9de 100644
  	  FullHD (1080x1920) DSI panel as found in Dragonboard Display Adapter
  	  Bundle.
  
-+config DRM_PANEL_SHARP_N1_RM69380
-+	tristate "Sharp N1 RM69380 DSI panel"
++config DRM_PANEL_SHARP_RM69380
++	tristate "Sharp RM69380 DSI panel"
 +	depends on GPIOLIB
 +	depends on OF
 +	depends on DRM_MIPI_DSI
 +	depends on BACKLIGHT_CLASS_DEVICE
 +	help
-+	  Say Y here to enable the dual-DSI RM69380 panel used in the
++	  Say Y here to enable the dual-DSI RM69380 panel as found in the
 +	  Ntmer TW220 tablet.
 +
  config DRM_PANEL_SITRONIX_ST7701
@@ -27,20 +27,19 @@ index da5175909d54..2702a062456e 100644
  obj-$(CONFIG_DRM_PANEL_SHARP_LS037V7DW01) += panel-sharp-ls037v7dw01.o
  obj-$(CONFIG_DRM_PANEL_SHARP_LS043T1LE01) += panel-sharp-ls043t1le01.o
  obj-$(CONFIG_DRM_PANEL_SHARP_LS060T1SX01) += panel-sharp-ls060t1sx01.o
-+obj-$(CONFIG_DRM_PANEL_SHARP_N1_RM69380) += panel-sharp-n1-rm69380.o
++obj-$(CONFIG_DRM_PANEL_SHARP_RM69380) += panel-sharp-rm69380.o
  obj-$(CONFIG_DRM_PANEL_SITRONIX_ST7701) += panel-sitronix-st7701.o
  obj-$(CONFIG_DRM_PANEL_SITRONIX_ST7703) += panel-sitronix-st7703.o
  obj-$(CONFIG_DRM_PANEL_SITRONIX_ST7789V) += panel-sitronix-st7789v.o
-diff --git a/drivers/gpu/drm/panel/panel-sharp-n1-rm69380.c b/drivers/gpu/drm/panel/panel-sharp-n1-rm69380.c
+diff --git a/drivers/gpu/drm/panel/panel-sharp-rm69380.c b/drivers/gpu/drm/panel/panel-sharp-rm69380.c
 new file mode 100644
 index 000000000000..5b31712c7300
 --- /dev/null
-+++ b/drivers/gpu/drm/panel/panel-sharp-n1-rm69380.c
-@@ -0,0 +1,313 @@
++++ b/drivers/gpu/drm/panel/panel-sharp-rm69380.c
+@@ -0,0 +1,298 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
-+ * Based on panel-raydium-rm69380.c
-+ * Copyright (c) 2024 David Wronek <david@mainlining.org>
++ * Copyright (c) 2026 Mias van Klei <miasvanklei@outlook.com>
 + */
 +
 +#include <linux/backlight.h>
@@ -59,23 +58,22 @@ index 000000000000..5b31712c7300
 +#include <drm/drm_panel.h>
 +#include <drm/drm_probe_helper.h>
 +
-+struct tw220_panel {
++struct sharp_rm69380_panel {
 +	struct drm_panel panel;
 +	struct mipi_dsi_device *dsi[2];
-+	struct regulator_bulk_data supplies[2];
-+	struct regulator *elvdd;
++	struct regulator_bulk_data supplies[3];
 +	struct gpio_desc *reset_gpio;
 +	struct gpio_desc *enable_gpio;
 +	struct gpio_desc *mode_gpio;
 +	struct mutex dsi_lock;
 +};
 +
-+static struct tw220_panel *to_tw220_panel(struct drm_panel *panel)
++static struct sharp_rm69380_panel *to_sharp_rm69380_panel(struct drm_panel *panel)
 +{
-+	return container_of(panel, struct tw220_panel, panel);
++	return container_of(panel, struct sharp_rm69380_panel, panel);
 +}
 +
-+static int tw220_on(struct tw220_panel *ctx)
++static int sharp_rm69380_on(struct sharp_rm69380_panel *ctx)
 +{
 +	struct mipi_dsi_device *dsi0 = ctx->dsi[0];
 +	struct mipi_dsi_device *dsi1 = ctx->dsi[1];
@@ -113,7 +111,7 @@ index 000000000000..5b31712c7300
 +	return dsi_ctx.accum_err;
 +}
 +
-+static int tw220_off(struct tw220_panel *ctx)
++static int sharp_rm69380_off(struct sharp_rm69380_panel *ctx)
 +{
 +	struct mipi_dsi_device *dsi0 = ctx->dsi[0];
 +	struct mipi_dsi_device *dsi1 = ctx->dsi[1];
@@ -130,20 +128,14 @@ index 000000000000..5b31712c7300
 +	return dsi_ctx.accum_err;
 +}
 +
-+static int tw220_prepare(struct drm_panel *panel)
++static int sharp_rm69380_prepare(struct drm_panel *panel)
 +{
-+	struct tw220_panel *ctx = to_tw220_panel(panel);
-+	int ret, err;
++	struct sharp_rm69380_panel *ctx = to_sharp_rm69380_panel(panel);
++	int ret;
 +
 +	ret = regulator_bulk_enable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
 +	if (ret)
 +		return ret;
-+
-+	ret = regulator_enable(ctx->elvdd);
-+	if (ret) {
-+		dev_err(panel->dev, "Failed to enable elvdd: %d\n", ret);
-+		goto disable_supplies;
-+	}
 +
 +	gpiod_set_value_cansleep(ctx->enable_gpio, 1);
 +	usleep_range(15000, 16000);
@@ -151,48 +143,45 @@ index 000000000000..5b31712c7300
 +	usleep_range(8000, 9000);
 +	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 +
-+	ret = tw220_on(ctx);
-+	if (ret) {
-+		dev_err(panel->dev, "Failed to initialize panel: %d\n", ret);
-+		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-+		gpiod_set_value_cansleep(ctx->mode_gpio, 0);
-+		err = regulator_disable(ctx->elvdd);
-+		if (err)
-+			dev_err(panel->dev, "Failed to disable elvdd: %d\n", err);
-+		goto disable_supplies;
-+	}
++	ret = sharp_rm69380_on(ctx);
++	if (!ret)
++		return 0;
 +
-+	return 0;
++	dev_err(panel->dev, "Failed to initialize panel: %d\n", ret);
 +
-+disable_supplies:
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	gpiod_set_value_cansleep(ctx->mode_gpio, 0);
 +	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++
 +	usleep_range(5000, 6000);
++
 +	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
++
 +	return ret;
 +}
 +
-+static int tw220_unprepare(struct drm_panel *panel)
++static int sharp_rm69380_unprepare(struct drm_panel *panel)
 +{
-+	struct tw220_panel *ctx = to_tw220_panel(panel);
++	struct sharp_rm69380_panel *ctx = to_sharp_rm69380_panel(panel);
 +	int ret;
 +
-+	ret = tw220_off(ctx);
++	ret = sharp_rm69380_off(ctx);
 +	if (ret)
 +		dev_err(panel->dev, "Failed to turn off panel: %d\n", ret);
 +
 +	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 +	gpiod_set_value_cansleep(ctx->mode_gpio, 0);
-+	ret = regulator_disable(ctx->elvdd);
-+	if (ret)
-+		dev_err(panel->dev, "Failed to disable elvdd: %d\n", ret);
++
 +	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
++
 +	usleep_range(5000, 6000);
++
 +	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
 +
 +	return 0;
 +}
 +
-+static const struct drm_display_mode tw220_mode = {
++static const struct drm_display_mode sharp_rm69380_mode = {
 +	.clock = (2560 + 32 + 12 + 38) * (1600 + 20 + 4 + 8) * 60 / 1000,
 +	.hdisplay = 2560,
 +	.hsync_start = 2560 + 32,
@@ -205,20 +194,20 @@ index 000000000000..5b31712c7300
 +	.type = DRM_MODE_TYPE_DRIVER,
 +};
 +
-+static int tw220_get_modes(struct drm_panel *panel, struct drm_connector *connector)
++static int sharp_rm69380_get_modes(struct drm_panel *panel, struct drm_connector *connector)
 +{
-+	return drm_connector_helper_get_modes_fixed(connector, &tw220_mode);
++	return drm_connector_helper_get_modes_fixed(connector, &sharp_rm69380_mode);
 +}
 +
-+static const struct drm_panel_funcs tw220_panel_funcs = {
-+	.prepare = tw220_prepare,
-+	.unprepare = tw220_unprepare,
-+	.get_modes = tw220_get_modes,
++static const struct drm_panel_funcs sharp_rm69380_panel_funcs = {
++	.prepare = sharp_rm69380_prepare,
++	.unprepare = sharp_rm69380_unprepare,
++	.get_modes = sharp_rm69380_get_modes,
 +};
 +
-+static int tw220_bl_update_status(struct backlight_device *bl)
++static int sharp_rm69380_bl_update_status(struct backlight_device *bl)
 +{
-+	struct tw220_panel *ctx = bl_get_data(bl);
++	struct sharp_rm69380_panel *ctx = bl_get_data(bl);
 +	struct mipi_dsi_multi_context dsi_ctx = { 0 };
 +	u16 brightness = backlight_get_brightness(bl);
 +	u8 data[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, brightness >> 8, brightness };
@@ -235,26 +224,26 @@ index 000000000000..5b31712c7300
 +	return dsi_ctx.accum_err;
 +}
 +
-+static const struct backlight_ops tw220_bl_ops = {
-+	.update_status = tw220_bl_update_status,
++static const struct backlight_ops sharp_rm69380_bl_ops = {
++	.update_status = sharp_rm69380_bl_update_status,
 +};
 +
-+static int tw220_probe(struct mipi_dsi_device *dsi)
++static int sharp_rm69380_probe(struct mipi_dsi_device *dsi)
 +{
 +	static const struct backlight_properties props = {
 +		.type = BACKLIGHT_RAW,
 +		.brightness = 2047 * 80 / 100,
 +		.max_brightness = 2047,
 +	};
-+	struct mipi_dsi_device_info info = { .type = "TW220 DSI1", .channel = 0 };
++	struct mipi_dsi_device_info info = { .type = "sharp_rm69380 DSI1", .channel = 0 };
 +	struct mipi_dsi_host *secondary_host;
 +	struct device *dev = &dsi->dev;
 +	struct device_node *secondary;
-+	struct tw220_panel *ctx;
++	struct sharp_rm69380_panel *ctx;
 +	int i, ret;
 +
-+	ctx = devm_drm_panel_alloc(dev, struct tw220_panel, panel,
-+				   &tw220_panel_funcs, DRM_MODE_CONNECTOR_DSI);
++	ctx = devm_drm_panel_alloc(dev, struct sharp_rm69380_panel, panel,
++				   &sharp_rm69380_panel_funcs, DRM_MODE_CONNECTOR_DSI);
 +	if (IS_ERR(ctx))
 +		return PTR_ERR(ctx);
 +
@@ -262,14 +251,10 @@ index 000000000000..5b31712c7300
 +
 +	ctx->supplies[0].supply = "vddio";
 +	ctx->supplies[1].supply = "avdd";
++	ctx->supplies[2].supply = "elvdd";
 +	ret = devm_regulator_bulk_get(dev, ARRAY_SIZE(ctx->supplies), ctx->supplies);
 +	if (ret)
 +		return dev_err_probe(dev, ret, "Failed to get regulators\n");
-+
-+	ctx->elvdd = devm_regulator_get(dev, "elvdd");
-+	if (IS_ERR(ctx->elvdd))
-+		return dev_err_probe(dev, PTR_ERR(ctx->elvdd),
-+				     "Failed to get elvdd regulator\n");
 +
 +	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
 +	if (IS_ERR(ctx->reset_gpio))
@@ -307,7 +292,7 @@ index 000000000000..5b31712c7300
 +	mipi_dsi_set_drvdata(dsi, ctx);
 +	ctx->panel.prepare_prev_first = true;
 +	ctx->panel.backlight = devm_backlight_device_register(dev, dev_name(dev), dev,
-+							      ctx, &tw220_bl_ops, &props);
++							      ctx, &sharp_rm69380_bl_ops, &props);
 +	if (IS_ERR(ctx->panel.backlight))
 +		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
 +				     "Failed to create backlight\n");
@@ -333,20 +318,20 @@ index 000000000000..5b31712c7300
 +	return 0;
 +}
 +
-+static const struct of_device_id tw220_of_match[] = {
-+	{ .compatible = "ntmer,tw220-rm69380" },
++static const struct of_device_id sharp_rm69380_of_match[] = {
++	{ .compatible = "sharp,rm69380" },
 +	{ }
 +};
-+MODULE_DEVICE_TABLE(of, tw220_of_match);
++MODULE_DEVICE_TABLE(of, sharp_rm69380_of_match);
 +
-+static struct mipi_dsi_driver tw220_panel_driver = {
-+	.probe = tw220_probe,
++static struct mipi_dsi_driver sharp_rm69380_panel_driver = {
++	.probe = sharp_rm69380_probe,
 +	.driver = {
-+		.name = "panel-ntmer-tw220",
-+		.of_match_table = tw220_of_match,
++		.name = "panel-sharp-rm69380",
++		.of_match_table = sharp_rm69380_of_match,
 +	},
 +};
-+module_mipi_dsi_driver(tw220_panel_driver);
++module_mipi_dsi_driver(sharp_rm69380_panel_driver);
 +
-+MODULE_DESCRIPTION("Ntmer TW220 RM69380 DSI panel driver");
++MODULE_DESCRIPTION("Sharp RM69380 DSI panel driver");
 +MODULE_LICENSE("GPL");
