@@ -9,8 +9,10 @@ inherit kernel-build toolchain-funcs verify-sig
 
 if [[ ${PV} == *"_rc"* ]]; then
 	BASE_P=linux-${PV/_/-}
-else
+elif [[ -n $(ver_cut 3) ]]; then
 	BASE_P=linux-${PV%.*}
+else
+	BASE_P=linux-${PV}
 fi
 
 # https://koji.fedoraproject.org/koji/packageinfo?packageID=8
