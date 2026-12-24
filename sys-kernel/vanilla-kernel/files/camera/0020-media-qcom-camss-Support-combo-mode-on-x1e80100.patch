@@ -1,0 +1,1013 @@
+The X1P42100 CAMSS is a cut-down variant of the X1E80100 (Hamoa)
+CAMSS. Compared to X1E80100 it has:
+- 2 x CSIPHY (CSIPHY0 and CSIPHY4) instead of 4
+
+To be able to connect more than 2 sensors (front, back, ir), a CSIPHY
+can operate in a s called split/combo mode, allowing a single physical CSIPHY
+to receive two independent sensor streams simultaneously.
+A standard 4-data-lane + 1-clock-lane CSIPHY is typically split into
+a 2-lane + 1-lane D-PHY arrangement.
+
+Device bindings already account for DPHY split mode. The only adjustments needed
+are in the CSI MIPI DPHY driver and in CAMSS.
+
+In the MIPI CSI-2 D-PHY driver:
+- Add per-port tracking (mipi_csi2phy_port).
+- Lock the shared timer rate to the maximum supported OPP when operating
+  in combo mode so one stream's clock changes do not disrupt the other.
+- Update lane enable/disable routines to configure settle counts and
+  toggle lane masks incrementally when another stream is already active.
+- Add the X1E80100 4nm 2PH D-PHY combo mode initialization sequence and
+  settle register offsets.
+
+In the CAMSS driver:
+- Double the allocated CSIPHY subdevice slots when non-legacy PHYs are
+  used to accommodate secondary split streams (named csiX-1).
+- Parse secondary PHY input endpoints (port 0, endpoint 1) and bind
+  sensor subdevices to the corresponding primary or split CSIPHY instance.
+
+diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.c b/drivers/media/platform/qcom/camss/camss-csiphy.c
+index cdb803843792..06670aafafda 100644
+--- a/drivers/media/platform/qcom/camss/camss-csiphy.c
++++ b/drivers/media/platform/qcom/camss/camss-csiphy.c
+@@ -804,8 +804,9 @@ int msm_csiphy_subdev_init(struct camss *camss, u8 port)
+ {
+ 	const struct camss_subdev_resources *res = &camss->res->csiphy_res[port];
+ 	struct csiphy_device *csiphy = &camss->csiphy[port];
++	struct csiphy_device *split = &camss->csiphy[camss->res->csiphy_num + port];
+ 	struct device *dev = camss->dev;
+-	struct device_node *ep, *remote;
++	struct device_node *ep, *remote, *split_ep;
+ 	int ret;
+ 
+ 	ep = of_graph_get_endpoint_by_regs(dev->of_node, port, -1);
+@@ -823,10 +824,9 @@ int msm_csiphy_subdev_init(struct camss *camss, u8 port)
+ 	}
+ 
+ 	csiphy->phy = devm_phy_get_by_of_node(dev, remote);
+-	of_node_put(remote);
+ 	if (IS_ERR(csiphy->phy)) {
+ 		ret = PTR_ERR(csiphy->phy);
+-		goto done;
++		goto put_remote;
+ 	}
+ 
+ 	csiphy->camss = camss;
+@@ -835,9 +835,24 @@ int msm_csiphy_subdev_init(struct camss *camss, u8 port)
+ 
+ 	snprintf(csiphy->name, ARRAY_SIZE(csiphy->name), "csi%d", csiphy->id);
+ 
+-	return 0;
++	split_ep = of_graph_get_endpoint_by_regs(remote, 0, 1);
++	if (split_ep) {
++		split->phy = devm_phy_get_by_of_node(dev, split_ep);
++		of_node_put(split_ep);
++		if (IS_ERR(split->phy)) {
++			ret = PTR_ERR(split->phy);
++			goto put_remote;
++		}
++		split->camss = camss;
++		split->id = csiphy->id;
++		split->stream_id = 1;
++		split->res = csiphy->res;
++		snprintf(split->name, sizeof(split->name), "csi%d-1", split->id);
++	}
+ 
+-done:
++	ret = 0;
++put_remote:
++	of_node_put(remote);
+ 	return ret;
+ }
+ 
+@@ -937,8 +952,12 @@ int msm_csiphy_register_entity(struct csiphy_device *csiphy,
+ 
+ 	sd->internal_ops = &csiphy_v4l2_internal_ops;
+ 	sd->flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
+-	snprintf(sd->name, ARRAY_SIZE(sd->name), "%s%d",
+-		 MSM_CSIPHY_NAME, csiphy->id);
++	if (csiphy->stream_id)
++		snprintf(sd->name, ARRAY_SIZE(sd->name), "%s%d-%u",
++			 MSM_CSIPHY_NAME, csiphy->id, csiphy->stream_id);
++	else
++		snprintf(sd->name, ARRAY_SIZE(sd->name), "%s%d",
++			 MSM_CSIPHY_NAME, csiphy->id);
+ 	sd->grp_id = CSIPHY_GRP_ID;
+ 	v4l2_set_subdevdata(sd, csiphy);
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss-csiphy.h b/drivers/media/platform/qcom/camss/camss-csiphy.h
+index 8c3319f2ca1c..b474395000c8 100644
+--- a/drivers/media/platform/qcom/camss/camss-csiphy.h
++++ b/drivers/media/platform/qcom/camss/camss-csiphy.h
+@@ -101,6 +101,7 @@ struct csiphy_device {
+ 	struct camss *camss;
+ 	struct phy *phy;
+ 	u8 id;
++	u8 stream_id;
+ 	struct v4l2_subdev subdev;
+ 	struct media_pad pads[MSM_CSIPHY_PADS_NUM];
+ 	void __iomem *base;
+diff --git a/drivers/media/platform/qcom/camss/camss.c b/drivers/media/platform/qcom/camss/camss.c
+index f8e5cf9f3ff0..cdd832675bf5 100644
+--- a/drivers/media/platform/qcom/camss/camss.c
++++ b/drivers/media/platform/qcom/camss/camss.c
+@@ -4729,6 +4927,65 @@ static int camss_parse_endpoint_node(struct device *dev,
+ 	return 0;
+ }
+ 
++static int camss_parse_phy(struct camss *camss, struct fwnode_handle *ep)
++{
++	struct fwnode_handle *phy_out, *phy_node, *phy_in, *sensor_ep, *second;
++	struct fwnode_endpoint camss_ep;
++	unsigned int i;
++	bool split;
++	int ret;
++
++	ret = fwnode_graph_parse_endpoint(ep, &camss_ep);
++	if (ret)
++		return ret;
++	if (camss_ep.port >= camss->res->csiphy_num)
++		return -EINVAL;
++
++	phy_out = fwnode_graph_get_remote_endpoint(ep);
++	if (!phy_out)
++		return 0;
++	phy_node = fwnode_graph_get_port_parent(phy_out);
++	fwnode_handle_put(phy_out);
++	if (!phy_node)
++		return 0;
++
++	second = fwnode_graph_get_endpoint_by_id(phy_node, 0, 1,
++						 FWNODE_GRAPH_DEVICE_DISABLED);
++	split = !!second;
++	fwnode_handle_put(second);
++
++	for (i = 0; i < (split ? 2 : 1); i++) {
++		struct camss_async_subdev *csd;
++
++		phy_in = fwnode_graph_get_endpoint_by_id(phy_node, 0, i, 0);
++		if (!phy_in)
++			continue;
++		sensor_ep = fwnode_graph_get_remote_endpoint(phy_in);
++		if (!sensor_ep) {
++			fwnode_handle_put(phy_in);
++			continue;
++		}
++		csd = v4l2_async_nf_add_fwnode(&camss->notifier, sensor_ep,
++						struct camss_async_subdev);
++		fwnode_handle_put(sensor_ep);
++		if (IS_ERR(csd)) {
++			ret = PTR_ERR(csd);
++			fwnode_handle_put(phy_in);
++			goto out;
++		}
++		ret = camss_parse_endpoint_node(camss->dev, split ? phy_in : ep, csd, 1);
++		fwnode_handle_put(phy_in);
++		if (ret)
++			goto out;
++		csd->interface.csiphy_id = camss_ep.port;
++		csd->interface.stream_id = i;
++	}
++	ret = 0;
++out:
++	fwnode_handle_put(phy_node);
++	return ret;
++}
++
+ /*
+  * camss_parse_ports - Parse ports node
+  * @dev: CAMSS device
+@@ -4739,7 +4996,6 @@ static int camss_parse_ports(struct camss *camss)
+ {
+ 	struct device *dev = camss->dev;
+ 	struct fwnode_handle *fwnode = dev_fwnode(dev);
+-	u8 lane_base = camss->legacy_phy ? 0 : 1;
+ 	int ret;
+ 
+ 	fwnode_graph_for_each_endpoint_scoped(fwnode, ep) {
+@@ -4751,37 +5007,12 @@ static int camss_parse_ports(struct camss *camss)
+ 		if (camss->legacy_phy) {
+ 			csd = v4l2_async_nf_add_fwnode_remote(&camss->notifier, ep,
+ 							      typeof(*csd));
++			if (IS_ERR(csd))
++				return PTR_ERR(csd);
++			ret = camss_parse_endpoint_node(dev, ep, csd, 0);
+ 		} else {
+-			struct fwnode_handle *phy_out, *phy_node, *phy_in, *sensor_ep;
+-
+-			phy_out = fwnode_graph_get_remote_endpoint(ep);
+-			if (!phy_out)
+-				continue;
+-
+-			phy_node = fwnode_graph_get_port_parent(phy_out);
+-			fwnode_handle_put(phy_out);
+-			if (!phy_node)
+-				continue;
+-
+-			phy_in = fwnode_graph_get_endpoint_by_id(phy_node, 0, 0, 0);
+-			fwnode_handle_put(phy_node);
+-			if (!phy_in)
+-				continue;
+-
+-			sensor_ep = fwnode_graph_get_remote_endpoint(phy_in);
+-			fwnode_handle_put(phy_in);
+-			if (!sensor_ep)
+-				continue;
+-
+-			csd = v4l2_async_nf_add_fwnode(&camss->notifier, sensor_ep,
+-						struct camss_async_subdev);
+-			fwnode_handle_put(sensor_ep);
++			ret = camss_parse_phy(camss, ep);
+ 		}
+-
+-		if (IS_ERR(csd))
+-			return PTR_ERR(csd);
+-
+-		ret = camss_parse_endpoint_node(dev, ep, csd, lane_base);
+ 		if (ret < 0)
+ 			return ret;
+ 	}
+@@ -4826,6 +5057,8 @@ static int camss_init_subdevices(struct camss *camss)
+ 	int ret;
+ 
+ 	camss_detect_legacy_phy(camss);
++	if (!camss->legacy_phy)
++		camss->csiphy_count *= 2;
+ 
+ 	for (i = 0; i < camss->res->csiphy_num; i++) {
+ 		if (!camss->legacy_phy) {
+@@ -4943,7 +5176,7 @@ static int camss_link_entities(struct camss *camss)
+ 	int i, j, k;
+ 	int ret;
+ 
+-	for (i = 0; i < camss->res->csiphy_num; i++) {
++	for (i = 0; i < camss->csiphy_count; i++) {
+ 		for (j = 0; j < camss->res->csid_num; j++) {
+ 			if (!csiphy_enabled(camss, &camss->csiphy[i]))
+ 				continue;
+@@ -5073,7 +5306,7 @@ static int camss_register_entities(struct camss *camss)
+ 	int i;
+ 	int ret;
+ 
+-	for (i = 0; i < camss->res->csiphy_num; i++) {
++	for (i = 0; i < camss->csiphy_count; i++) {
+ 		if (!csiphy_enabled(camss, &camss->csiphy[i]))
+ 			continue;
+ 
+@@ -5150,7 +5383,7 @@ static int camss_register_entities(struct camss *camss)
+ 			msm_tpg_unregister_entity(&camss->tpg[i]);
+ 	}
+ 
+-	i = camss->res->csiphy_num;
++	i = camss->csiphy_count;
+ err_reg_csiphy:
+ 	for (i--; i >= 0; i--) {
+ 		if (csiphy_enabled(camss, &camss->csiphy[i]))
+@@ -5170,7 +5403,7 @@ static void camss_unregister_entities(struct camss *camss)
+ {
+ 	unsigned int i;
+ 
+-	for (i = 0; i < camss->res->csiphy_num; i++) {
++	for (i = 0; i < camss->csiphy_count; i++) {
+ 		if (csiphy_enabled(camss, &camss->csiphy[i]))
+ 			msm_csiphy_unregister_entity(&camss->csiphy[i]);
+ 	}
+@@ -5197,7 +5430,8 @@ static int camss_subdev_notifier_bound(struct v4l2_async_notifier *async,
+ 	struct camss_async_subdev *csd =
+ 		container_of(asd, struct camss_async_subdev, asd);
+ 	u8 id = csd->interface.csiphy_id;
+-	struct csiphy_device *csiphy = &camss->csiphy[id];
++	struct csiphy_device *csiphy =
++		&camss->csiphy[id + csd->interface.stream_id * camss->res->csiphy_num];
+ 
+ 	csiphy->cfg.csi2 = &csd->interface.csi2;
+ 	subdev->host_priv = csiphy;
+@@ -5427,8 +5661,9 @@ static int camss_probe(struct platform_device *pdev)
+ 	camss->dev = dev;
+ 	platform_set_drvdata(pdev, camss);
+ 
++	camss->csiphy_count = camss->res->csiphy_num;
+ 	camss->csiphy = devm_kzalloc_objs(dev, *camss->csiphy,
+-					  camss->res->csiphy_num);
++					  camss->csiphy_count * 2);
+ 	if (!camss->csiphy)
+ 		return -ENOMEM;
+ 
+diff --git a/drivers/media/platform/qcom/camss/camss.h b/drivers/media/platform/qcom/camss/camss.h
+index 7dc2fd9f03e0..aff6b9850cdf 100644
+--- a/drivers/media/platform/qcom/camss/camss.h
++++ b/drivers/media/platform/qcom/camss/camss.h
+@@ -128,6 +129,7 @@ struct camss {
+ 	struct media_device media_dev;
+ 	struct device *dev;
+ 	struct csiphy_device *csiphy;
++	unsigned int csiphy_count;
+ 	struct tpg_device *tpg;
+ 	struct csid_device *csid;
+ 	struct ispif_device *ispif;
+@@ -145,6 +147,7 @@ struct camss {
+ 
+ struct camss_camera_interface {
+ 	u8 csiphy_id;
++	u8 stream_id;
+ 	struct csiphy_csi2_cfg csi2;
+ };
+ 
+diff --git a/drivers/phy/qualcomm/phy-qcom-mipi-csi2-3ph-dphy.c b/drivers/phy/qualcomm/phy-qcom-mipi-csi2-3ph-dphy.c
+index 966d79c98f9b..298c929ea42a 100644
+--- a/drivers/phy/qualcomm/phy-qcom-mipi-csi2-3ph-dphy.c
++++ b/drivers/phy/qualcomm/phy-qcom-mipi-csi2-3ph-dphy.c
+@@ -161,6 +161,130 @@ mipi_csi2phy_lane_regs lane_regs_x1e80100[] = {
+ 	{.reg_addr = 0x0c64, .reg_data = 0x7f, .param_type = CSIPHY_SKEW_CAL},
+ };
+ 
++/* 4nm 2PH v 2.1.2 DPHY combo mode */
++static const struct
++mipi_csi2phy_lane_regs combo_lane_regs_x1e80100[] = {
++	/* Power up lanes 2ph mode */
++	{.reg_addr = 0x101c, .reg_data = 0x7a, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x1018, .reg_data = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++
++	{.reg_addr = 0x0094, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x00a0, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0090, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0098, .reg_data = 0x08, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0094, .reg_data = 0x07,
++	 .delay_us = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0030, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0000, .reg_data = 0x8e, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0038, .reg_data = 0xfe, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x002c, .reg_data = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0034, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x001c, .reg_data = 0x0a, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0014, .reg_data = 0x60, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x003c, .reg_data = 0xb8, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0004, .reg_data = 0x0c, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0020, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0008, .reg_data = 0x10, .param_type = CSIPHY_SETTLE_CNT_LOWER_BYTE},
++	{.reg_addr = 0x0010, .reg_data = 0x52, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0094, .reg_data = 0xd7, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x005c, .reg_data = 0x00, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x0060, .reg_data = 0xbd, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x0064, .reg_data = 0x7f, .param_type = CSIPHY_SKEW_CAL},
++
++	{.reg_addr = 0x0e94, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0ea0, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e90, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e98, .reg_data = 0x08, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e94, .reg_data = 0x07,
++	 .delay_us = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e30, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e28, .reg_data = 0x04, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e00, .reg_data = 0x80, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e0c, .reg_data = 0xff, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e38, .reg_data = 0x1f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e2c, .reg_data = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e34, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e1c, .reg_data = 0x0a, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e14, .reg_data = 0x60, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e3c, .reg_data = 0xb8, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e04, .reg_data = 0x0c, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e20, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0e08, .reg_data = 0x10, .param_type = CSIPHY_SETTLE_CNT_LOWER_BYTE},
++	{.reg_addr = 0x0e10, .reg_data = 0x52, .param_type = CSIPHY_DEFAULT_PARAMS},
++
++	{.reg_addr = 0x0494, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x04a0, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0490, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0498, .reg_data = 0x08, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0494, .reg_data = 0x07,
++	 .delay_us = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0430, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0400, .reg_data = 0x8e, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0438, .reg_data = 0xfe, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x042c, .reg_data = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0434, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x041c, .reg_data = 0x0a, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0414, .reg_data = 0x60, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x043c, .reg_data = 0xb8, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0404, .reg_data = 0x0c, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0420, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0408, .reg_data = 0x10, .param_type = CSIPHY_SETTLE_CNT_LOWER_BYTE},
++	{.reg_addr = 0x0410, .reg_data = 0x52, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0494, .reg_data = 0xd7, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x045c, .reg_data = 0x00, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x0460, .reg_data = 0xbd, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x0464, .reg_data = 0x7f, .param_type = CSIPHY_SKEW_CAL},
++
++	{.reg_addr = 0x0894, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x08a0, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0890, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0898, .reg_data = 0x08, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0894, .reg_data = 0x07,
++	 .delay_us = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0830, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0800, .reg_data = 0x8e, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0838, .reg_data = 0xfe, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0828, .reg_data = 0x0a, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x082c, .reg_data = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0834, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x081c, .reg_data = 0x0a, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0814, .reg_data = 0x60, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x083c, .reg_data = 0xb8, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0804, .reg_data = 0x0c, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0820, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0808, .reg_data = 0x10, .param_type = CSIPHY_SETTLE_CNT_LOWER_BYTE},
++	{.reg_addr = 0x0810, .reg_data = 0x52, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0894, .reg_data = 0xd7, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x085c, .reg_data = 0x00, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x0860, .reg_data = 0xbd, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x0864, .reg_data = 0x7f, .param_type = CSIPHY_SKEW_CAL},
++
++	{.reg_addr = 0x0c94, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0ca0, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c90, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c98, .reg_data = 0x08, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c94, .reg_data = 0x07,
++	 .delay_us = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c30, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c00, .reg_data = 0x80, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c0c, .reg_data = 0xff, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c38, .reg_data = 0x1f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c28, .reg_data = 0x0e, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c2c, .reg_data = 0x01, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c34, .reg_data = 0x0f, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c1c, .reg_data = 0x0a, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c14, .reg_data = 0x60, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c3c, .reg_data = 0xb8, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c04, .reg_data = 0x0c, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c20, .reg_data = 0x00, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c08, .reg_data = 0x10, .param_type = CSIPHY_SETTLE_CNT_LOWER_BYTE},
++	{.reg_addr = 0x0c10, .reg_data = 0x52, .param_type = CSIPHY_DEFAULT_PARAMS},
++	{.reg_addr = 0x0c94, .reg_data = 0xd7, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x0c5c, .reg_data = 0x00, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x0c60, .reg_data = 0xbd, .param_type = CSIPHY_SKEW_CAL},
++	{.reg_addr = 0x0c64, .reg_data = 0x7f, .param_type = CSIPHY_SKEW_CAL},
++};
++
+ static inline const struct mipi_csi2phy_device_regs *
+ csi2phy_dev_to_regs(struct mipi_csi2phy_device *csi2phy)
+ {
+@@ -250,6 +374,11 @@ phy_qcom_mipi_csi2_gen2_config_lanes(struct mipi_csi2phy_device *csi2phy,
+ 	int i, array_size = regs->lane_array_size;
+ 	u32 val;
+ 
++	if (csi2phy->combo_mode) {
++		r = regs->split_init_seq;
++		array_size = regs->split_lane_array_size;
++	}
++
+ 	for (i = 0; i < array_size; i++, r++) {
+ 		switch (r->param_type) {
+ 		case CSIPHY_SETTLE_CNT_LOWER_BYTE:
+@@ -268,6 +397,18 @@ phy_qcom_mipi_csi2_gen2_config_lanes(struct mipi_csi2phy_device *csi2phy,
+ 	}
+ }
+ 
++static u8 phy_qcom_mipi_csi2_lane_mask(struct mipi_csi2phy_stream_cfg *cfg)
++{
++	struct mipi_csi2phy_lanes_cfg *lane_cfg = &cfg->lane_cfg;
++	u8 mask = BIT(lane_cfg->clk.pos);
++	int i;
++
++	for (i = 0; i < cfg->num_data_lanes; i++)
++		mask |= BIT(lane_cfg->data[i].pos * 2);
++
++	return mask;
++}
++
+ static int phy_qcom_mipi_csi2_lanes_enable(struct mipi_csi2phy_device *csi2phy,
+ 					   struct mipi_csi2phy_stream_cfg *cfg)
+ {
+@@ -290,24 +431,46 @@ static int phy_qcom_mipi_csi2_lanes_enable(struct mipi_csi2phy_device *csi2phy,
+ 	 * - Bits [1,3,5] → C-PHY trio lanes(LN1, LN3, LN5)
+ 	 * - Bit [7] → D-PHY clock lane(LNCK) dedicated clock enable
+ 	 */
+-	val = BIT(lane_cfg->clk.pos);
+-	for (i = 0; i < cfg->num_data_lanes; i++)
+-		val |= BIT(lane_cfg->data[i].pos * 2);
++	val = phy_qcom_mipi_csi2_lane_mask(cfg);
++	if (csi2phy->active_mask) {
++		u32 clk_settle_reg;
+ 
+-	writel(val, csi2phy->base +
+-	       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->common_regs_offset, 5));
++		switch (lane_cfg->clk.pos) {
++		case CSI2_DEFAULT_CLK_LANE:
++			clk_settle_reg = regs->settle->clk;
++			break;
++		case CSI2_COMBO_MODE_CLK_LANE:
++			clk_settle_reg = regs->settle->combo_clk;
++			break;
++		default:
++			return dev_err_probe(csi2phy->dev, -EINVAL,
++					     "Invalid clock lane %u\n", lane_cfg->clk.pos);
++		}
++
++		for (i = 0; i < cfg->num_data_lanes; i++)
++			writel(settle_cnt,
++			       csi2phy->base + regs->settle->data[lane_cfg->data[i].pos]);
++		writel(settle_cnt, csi2phy->base + clk_settle_reg);
++		val |= readl(csi2phy->base +
++			     CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->common_regs_offset, 5));
++	}
+ 
+ 	/* Lane configuration for polarity @ CSIPHY-base + CTRL9 */
+ 	for (i = 0; i < cfg->num_data_lanes; i++) {
+-		if (lane_cfg->data[i].pol) {
+-			u8 pos = lane_cfg->data[i].pos;
++		u8 pos = lane_cfg->data[i].pos;
+ 
+-			writel(BIT(2), csi2phy->base + CSIPHY_2PH_LN_CSI_2PHASE_CTRL9n(pos * 2));
+-		}
++		writel(lane_cfg->data[i].pol ? BIT(2) : 0,
++		       csi2phy->base + CSIPHY_2PH_LN_CSI_2PHASE_CTRL9n(pos * 2));
+ 	}
+ 
+-	if (lane_cfg->clk.pol)
+-		writel(BIT(2), csi2phy->base + CSIPHY_2PH_LN_CSI_2PHASE_CTRL9n(lane_cfg->clk.pos));
++	writel(lane_cfg->clk.pol ? BIT(2) : 0,
++	       csi2phy->base + CSIPHY_2PH_LN_CSI_2PHASE_CTRL9n(lane_cfg->clk.pos));
++
++	writel(val, csi2phy->base +
++	       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->common_regs_offset, 5));
++
++	if (csi2phy->active_mask)
++		return 0;
+ 
+ 	val = CSIPHY_3PH_CMN_CSI_COMMON_CTRL6_COMMON_PWRDN_B;
+ 	writel(val, csi2phy->base +
+@@ -337,12 +500,19 @@ phy_qcom_mipi_csi2_lanes_disable(struct mipi_csi2phy_device *csi2phy,
+ 				 struct mipi_csi2phy_stream_cfg *cfg)
+ {
+ 	const struct mipi_csi2phy_device_regs *regs = csi2phy_dev_to_regs(csi2phy);
++	u32 val = 0;
+ 
+-	writel(0, csi2phy->base +
++	if (csi2phy->active_mask) {
++		val = readl(csi2phy->base +
++			    CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->common_regs_offset, 5));
++		val &= ~phy_qcom_mipi_csi2_lane_mask(cfg);
++	}
++	writel(val, csi2phy->base +
+ 	       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->common_regs_offset, 5));
+ 
+-	writel(0, csi2phy->base +
+-	       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->common_regs_offset, 6));
++	if (!csi2phy->active_mask)
++		writel(0, csi2phy->base +
++		       CSIPHY_3PH_CMN_CSI_COMMON_CTRLn(regs->common_regs_offset, 6));
+ }
+ 
+ static const struct mipi_csi2phy_hw_ops phy_qcom_mipi_csi2_ops_3ph_1_0 = {
+@@ -369,11 +539,20 @@ static struct mipi_csi2_genpd x1e_genpds[] = {
+ 	{ .name = "mx", .scaled = true },
+ };
+ 
++static const struct mipi_csi2phy_settle_regs x1e_settle_regs = {
++	.data = { 0x0008, 0x0408, 0x0808, 0x0c08 },
++	.clk = 0x0e08,
++	.combo_clk = 0x0c08,
++};
++
+ const struct mipi_csi2phy_soc_cfg mipi_csi2_dphy_4nm_x1e = {
+ 	.ops = &phy_qcom_mipi_csi2_ops_3ph_1_0,
+ 	.reg_info = {
+ 		.init_seq = lane_regs_x1e80100,
+ 		.lane_array_size = ARRAY_SIZE(lane_regs_x1e80100),
++		.split_init_seq = combo_lane_regs_x1e80100,
++		.split_lane_array_size = ARRAY_SIZE(combo_lane_regs_x1e80100),
++		.settle = &x1e_settle_regs,
+ 		.common_regs_offset = 0x1000,
+ 	},
+ 	.supply_names = (const char **)x1e_supplies,
+diff --git a/drivers/phy/qualcomm/phy-qcom-mipi-csi2-core.c b/drivers/phy/qualcomm/phy-qcom-mipi-csi2-core.c
+index e04bde03e278..01b7bbafca83 100644
+--- a/drivers/phy/qualcomm/phy-qcom-mipi-csi2-core.c
++++ b/drivers/phy/qualcomm/phy-qcom-mipi-csi2-core.c
+@@ -11,6 +11,7 @@
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/of_graph.h>
+ #include <linux/pm_opp.h>
+ #include <linux/phy/phy.h>
+ #include <linux/phy/phy-mipi-dphy.h>
+@@ -99,9 +100,9 @@ phy_qcom_mipi_csi2_set_clock_rates(struct mipi_csi2phy_device *csi2phy,
+ static int phy_qcom_mipi_csi2_configure(struct phy *phy,
+ 					union phy_configure_opts *opts)
+ {
+-	struct mipi_csi2phy_device *csi2phy = phy_get_drvdata(phy);
++	struct mipi_csi2phy_port *port = phy_get_drvdata(phy);
+ 	struct phy_configure_opts_mipi_dphy *dphy_cfg = &opts->mipi_dphy;
+-	struct mipi_csi2phy_stream_cfg *stream_cfg = &csi2phy->stream_cfg;
++	struct mipi_csi2phy_stream_cfg *stream_cfg = &port->cfg;
+ 	int ret;
+ 
+ 	ret = phy_mipi_dphy_config_validate(dphy_cfg);
+@@ -122,31 +123,60 @@ static int phy_qcom_mipi_csi2_configure(struct phy *phy,
+ static int phy_qcom_mipi_csi2_set_mode(struct phy *phy,
+ 				       enum phy_mode mode, int submode)
+ {
+-	struct mipi_csi2phy_device *csi2phy = phy_get_drvdata(phy);
+-
+ 	if (mode != PHY_MODE_MIPI_DPHY)
+ 		return -EOPNOTSUPP;
+ 
+-	csi2phy->phy_mode = mode;
+ 	return 0;
+ }
+ 
+ static int phy_qcom_mipi_csi2_power_on(struct phy *phy)
+ {
+-	struct mipi_csi2phy_device *csi2phy = phy_get_drvdata(phy);
++	struct mipi_csi2phy_port *port = phy_get_drvdata(phy);
++	struct mipi_csi2phy_device *csi2phy = port->csi2phy;
+ 	const struct mipi_csi2phy_hw_ops *ops = csi2phy->soc_cfg->ops;
++	s64 link_freq = port->cfg.link_freq;
+ 	int i, ret;
+ 
++	mutex_lock(&csi2phy->lock);
++
++	if (csi2phy->combo_mode) {
++		unsigned long max_rate = ULONG_MAX;
++		struct dev_pm_opp *opp;
++
++		/* Keep the shared timer rate fixed while either stream is active. */
++		opp = dev_pm_opp_find_freq_floor(csi2phy->dev, &max_rate);
++		if (IS_ERR(opp)) {
++			ret = dev_err_probe(csi2phy->dev, PTR_ERR(opp),
++					    "Cannot find highest PHY OPP\n");
++			goto unlock;
++		}
++		dev_pm_opp_put(opp);
++		if (link_freq <= 0 || DIV_ROUND_UP_ULL(link_freq, 4) > max_rate) {
++			ret = dev_err_probe(csi2phy->dev, -EINVAL,
++					    "Unsupported split link frequency %lld\n",
++					    link_freq);
++			goto unlock;
++		}
++		link_freq = (s64)max_rate * 4;
++	}
++
++	if (csi2phy->active_mask) {
++		ret = ops->lanes_enable(csi2phy, &port->cfg);
++		if (!ret)
++			set_bit(port->id, &csi2phy->active_mask);
++		goto unlock;
++	}
++
+ 	ret = regulator_bulk_enable(csi2phy->soc_cfg->num_supplies,
+ 				    csi2phy->supplies);
+ 	if (ret)
+-		return ret;
++		goto unlock;
+ 
+ 	ret = pm_runtime_resume_and_get(csi2phy->dev);
+ 	if (ret < 0)
+ 		goto disable_regulators;
+ 
+-	ret = phy_qcom_mipi_csi2_set_clock_rates(csi2phy, csi2phy->stream_cfg.link_freq);
++	ret = phy_qcom_mipi_csi2_set_clock_rates(csi2phy, link_freq);
+ 	if (ret)
+ 		goto poweroff_phy;
+ 
+@@ -161,11 +191,12 @@ static int phy_qcom_mipi_csi2_power_on(struct phy *phy)
+ 
+ 	ops->hw_version_read(csi2phy);
+ 
+-	ret = ops->lanes_enable(csi2phy, &csi2phy->stream_cfg);
++	ret = ops->lanes_enable(csi2phy, &port->cfg);
+ 	if (ret)
+ 		goto unset_clocks;
+ 
+-	return 0;
++	set_bit(port->id, &csi2phy->active_mask);
++	goto unlock;
+ 
+ unset_clocks:
+ 	clk_bulk_disable_unprepare(csi2phy->soc_cfg->num_clk,
+@@ -188,16 +219,24 @@ static int phy_qcom_mipi_csi2_power_on(struct phy *phy)
+ 	regulator_bulk_disable(csi2phy->soc_cfg->num_supplies,
+ 			       csi2phy->supplies);
+ 
++unlock:
++	mutex_unlock(&csi2phy->lock);
+ 	return ret;
+ }
+ 
+ static int phy_qcom_mipi_csi2_power_off(struct phy *phy)
+ {
+-	struct mipi_csi2phy_device *csi2phy = phy_get_drvdata(phy);
++	struct mipi_csi2phy_port *port = phy_get_drvdata(phy);
++	struct mipi_csi2phy_device *csi2phy = port->csi2phy;
+ 	const struct mipi_csi2phy_hw_ops *ops = csi2phy->soc_cfg->ops;
+ 	int i;
+ 
+-	ops->lanes_disable(csi2phy, &csi2phy->stream_cfg);
++	mutex_lock(&csi2phy->lock);
++	clear_bit(port->id, &csi2phy->active_mask);
++	ops->lanes_disable(csi2phy, &port->cfg);
++
++	if (csi2phy->active_mask)
++		goto unlock;
+ 
+ 	clk_bulk_disable_unprepare(csi2phy->soc_cfg->num_clk,
+ 				   csi2phy->clks);
+@@ -216,6 +255,8 @@ static int phy_qcom_mipi_csi2_power_off(struct phy *phy)
+ 	regulator_bulk_disable(csi2phy->soc_cfg->num_supplies,
+ 			       csi2phy->supplies);
+ 
++unlock:
++	mutex_unlock(&csi2phy->lock);
+ 	return 0;
+ }
+ 
+@@ -249,31 +290,18 @@ static int phy_qcom_mipi_csi2_attach_pm_domains(struct mipi_csi2phy_device *csi2
+ 					  &csi2phy->pd_list);
+ }
+ 
+-static int phy_qcom_mipi_csi2_parse_routing(struct mipi_csi2phy_device *csi2phy)
++static int phy_qcom_mipi_csi2_parse_endpoint(struct mipi_csi2phy_device *csi2phy,
++					    struct fwnode_handle *ep, unsigned int id)
+ {
+-	struct mipi_csi2phy_stream_cfg *stream_cfg = &csi2phy->stream_cfg;
++	struct mipi_csi2phy_stream_cfg *stream_cfg = &csi2phy->ports[id].cfg;
+ 	u32 lane_polarities[CSI2_MAX_DATA_LANES + 1];
+ 	u32 data_lanes[CSI2_MAX_DATA_LANES];
+ 	struct device *dev = csi2phy->dev;
+-	struct fwnode_handle *ep;
+ 	int num_polarities;
+ 	int num_data_lanes;
+ 	u32 bus_type;
+ 	int i, ret;
+ 
+-	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(dev), 0, 1, 0);
+-	if (ep) {
+-		fwnode_handle_put(ep);
+-		dev_err(dev, "DPHY split mode is not supported\n");
+-		return -EOPNOTSUPP;
+-	}
+-
+-	ep = fwnode_graph_get_endpoint_by_id(dev_fwnode(dev), 0, 0, 0);
+-	if (!ep) {
+-		dev_err(dev, "Missing port@0\n");
+-		return -ENODEV;
+-	}
+-
+ 	/* bus-type is optional, D-PHY is the default */
+ 	bus_type = MEDIA_BUS_TYPE_CSI2_DPHY;
+ 	fwnode_property_read_u32(ep, "bus-type", &bus_type);
+@@ -281,14 +309,14 @@ static int phy_qcom_mipi_csi2_parse_routing(struct mipi_csi2phy_device *csi2phy)
+ 	if (bus_type != MEDIA_BUS_TYPE_CSI2_DPHY) {
+ 		ret = -EOPNOTSUPP;
+ 		dev_err(dev, "Unsupported bus-type %u\n", bus_type);
+-		goto out_put;
++		return ret;
+ 	}
+ 
+ 	num_data_lanes = fwnode_property_count_u32(ep, "data-lanes");
+ 	if (num_data_lanes < 1 || num_data_lanes > CSI2_MAX_DATA_LANES) {
+ 		ret = -EINVAL;
+ 		dev_err(dev, "Invalid data-lanes count: %d\n", num_data_lanes);
+-		goto out_put;
++		return ret;
+ 	}
+ 	stream_cfg->num_data_lanes = num_data_lanes;
+ 
+@@ -296,7 +324,7 @@ static int phy_qcom_mipi_csi2_parse_routing(struct mipi_csi2phy_device *csi2phy)
+ 					     stream_cfg->num_data_lanes);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to read data-lanes: %d\n", ret);
+-		goto out_put;
++		return ret;
+ 	}
+ 
+ 	/* lane-polarities: optional, up to num_data_lanes + 1 entries */
+@@ -307,47 +335,90 @@ static int phy_qcom_mipi_csi2_parse_routing(struct mipi_csi2phy_device *csi2phy)
+ 			ret = -EINVAL;
+ 			dev_err(dev, "clock+data-lane %d/polarities %d mismatch\n",
+ 				stream_cfg->num_data_lanes + 1, num_polarities);
+-			goto out_put;
++			return ret;
+ 		}
+ 
+ 		ret = fwnode_property_read_u32_array(ep, "lane-polarities", lane_polarities,
+ 						     num_polarities);
+ 		if (ret) {
+ 			dev_err(dev, "Failed to read lane-polarities: %d\n", ret);
+-			goto out_put;
++			return ret;
+ 		}
+ 	}
+ 
+-	csi2phy->stream_cfg.lane_cfg.clk.pos = CSI2_DEFAULT_CLK_LANE;
+-	csi2phy->stream_cfg.lane_cfg.clk.pol = lane_polarities[0];
++	stream_cfg->lane_cfg.clk.pos =
++		csi2phy->combo_mode && id ? CSI2_COMBO_MODE_CLK_LANE : CSI2_DEFAULT_CLK_LANE;
++	stream_cfg->lane_cfg.clk.pol = lane_polarities[0];
+ 
+-	for (i = 0; i < csi2phy->stream_cfg.num_data_lanes; i++) {
++	for (i = 0; i < stream_cfg->num_data_lanes; i++) {
+ 		if (data_lanes[i] < 1 || data_lanes[i] > CSI2_MAX_DATA_LANES) {
+ 			dev_err(dev, "Invalid lane %d\n", data_lanes[i]);
+-			ret = -EINVAL;
+-			goto out_put;
++			return -EINVAL;
+ 		}
+ 
+ 		/* Convert data-lanes = <1 2 3 4> to bit positions */
+-		csi2phy->stream_cfg.lane_cfg.data[i].pos = data_lanes[i] - 1;
+-		csi2phy->stream_cfg.lane_cfg.data[i].pol = lane_polarities[i + 1];
++		stream_cfg->lane_cfg.data[i].pos = data_lanes[i] - 1;
++		stream_cfg->lane_cfg.data[i].pol = lane_polarities[i + 1];
+ 	}
+ 
+-	ret = 0;
+-
+-out_put:
+-	fwnode_handle_put(ep);
++	return 0;
++}
+ 
++static int phy_qcom_mipi_csi2_parse_routing(struct mipi_csi2phy_device *csi2phy)
++{
++	struct fwnode_handle *eps[CSI2_MAX_STREAMS];
++	unsigned int i;
++	int ret = 0;
++
++	for (i = 0; i < CSI2_MAX_STREAMS; i++)
++		eps[i] = fwnode_graph_get_endpoint_by_id(dev_fwnode(csi2phy->dev), 0, i,
++							 FWNODE_GRAPH_DEVICE_DISABLED);
++	if (!eps[0]) {
++		ret = dev_err_probe(csi2phy->dev, -ENODEV, "Missing input endpoint 0\n");
++		goto out;
++	}
++	csi2phy->combo_mode = !!eps[1];
++	for (i = 0; i < CSI2_MAX_STREAMS && eps[i]; i++) {
++		ret = phy_qcom_mipi_csi2_parse_endpoint(csi2phy, eps[i], i);
++		if (ret)
++			break;
++	}
++out:
++	for (i = 0; i < CSI2_MAX_STREAMS; i++)
++		fwnode_handle_put(eps[i]);
+ 	return ret;
+ }
+ 
++static struct phy *phy_qcom_mipi_csi2_xlate(struct device *dev,
++					    const struct of_phandle_args *args)
++{
++	struct mipi_csi2phy_device *csi2phy = dev_get_drvdata(dev);
++	struct device_node *ep;
++	unsigned int i;
++
++	if (args->args_count)
++		return ERR_PTR(-EINVAL);
++	if (args->np == dev->of_node)
++		return csi2phy->ports[0].phy;
++
++	for (i = 0; i < CSI2_MAX_STREAMS; i++) {
++		ep = of_graph_get_endpoint_by_regs(dev->of_node, 0, i);
++		if (ep == args->np) {
++			of_node_put(ep);
++			return csi2phy->ports[i].phy ?: ERR_PTR(-ENODEV);
++		}
++		of_node_put(ep);
++	}
++	return ERR_PTR(-ENODEV);
++}
++
+ static int phy_qcom_mipi_csi2_probe(struct platform_device *pdev)
+ {
+ 	unsigned int i, num_clk, num_supplies;
+ 	struct mipi_csi2phy_device *csi2phy;
+ 	struct phy_provider *phy_provider;
+ 	struct device *dev = &pdev->dev;
+-	struct phy *generic_phy;
++	struct device_node *port_node;
+ 	int ret;
+ 
+ 	csi2phy = devm_kzalloc_obj(dev, *csi2phy);
+@@ -355,6 +426,7 @@ static int phy_qcom_mipi_csi2_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	csi2phy->dev = dev;
++	mutex_init(&csi2phy->lock);
+ 	dev_set_drvdata(dev, csi2phy);
+ 
+ 	csi2phy->soc_cfg = device_get_match_data(&pdev->dev);
+@@ -368,6 +440,12 @@ static int phy_qcom_mipi_csi2_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
++	if (csi2phy->combo_mode &&
++	    (!csi2phy->soc_cfg->reg_info.split_init_seq ||
++	     csi2phy->soc_cfg->reg_info.split_lane_array_size <= 0 ||
++	     !csi2phy->soc_cfg->reg_info.settle))
++		return dev_err_probe(dev, -EOPNOTSUPP, "Combo mode not supported\n");
++
+ 	ret = phy_qcom_mipi_csi2_attach_pm_domains(csi2phy);
+ 	if (ret < 0 || csi2phy->pd_list == NULL) {
+ 		if (ret == 0)
+@@ -426,16 +504,23 @@ static int phy_qcom_mipi_csi2_probe(struct platform_device *pdev)
+ 	if (IS_ERR(csi2phy->base))
+ 		return PTR_ERR(csi2phy->base);
+ 
+-	generic_phy = devm_phy_create(dev, NULL, &phy_qcom_mipi_csi2_ops);
+-	if (IS_ERR(generic_phy)) {
+-		ret = PTR_ERR(generic_phy);
+-		return dev_err_probe(dev, ret, "failed to create phy\n");
+-	}
+-	csi2phy->phy = generic_phy;
++	for (i = 0; i < (csi2phy->combo_mode ? CSI2_MAX_STREAMS : 1); i++) {
++		struct mipi_csi2phy_port *port = &csi2phy->ports[i];
+ 
+-	phy_set_drvdata(generic_phy, csi2phy);
++		port->phy = devm_phy_create(dev, NULL, &phy_qcom_mipi_csi2_ops);
++		if (IS_ERR(port->phy))
++			return dev_err_probe(dev, PTR_ERR(port->phy), "failed to create phy\n");
++		port->csi2phy = csi2phy;
++		port->id = i;
++		phy_set_drvdata(port->phy, port);
++	}
+ 
+-	phy_provider = devm_of_phy_provider_register(dev, of_phy_simple_xlate);
++	port_node = of_graph_get_port_by_id(dev->of_node, 0);
++	if (!port_node)
++		return -ENODEV;
++	phy_provider = devm_of_phy_provider_register_full(dev, port_node,
++							  phy_qcom_mipi_csi2_xlate);
++	of_node_put(port_node);
+ 	if (!IS_ERR(phy_provider))
+ 		dev_dbg(dev, "Registered MIPI CSI2 PHY device\n");
+ 
+diff --git a/drivers/phy/qualcomm/phy-qcom-mipi-csi2.h b/drivers/phy/qualcomm/phy-qcom-mipi-csi2.h
+index 7e55ae007370..f279a053aa41 100644
+--- a/drivers/phy/qualcomm/phy-qcom-mipi-csi2.h
++++ b/drivers/phy/qualcomm/phy-qcom-mipi-csi2.h
+@@ -11,7 +11,9 @@
+ #include <linux/phy/phy.h>
+ 
+ #define CSI2_MAX_DATA_LANES	4
++#define CSI2_COMBO_MODE_CLK_LANE 6
+ #define CSI2_DEFAULT_CLK_LANE	7
++#define CSI2_MAX_STREAMS	2
+ 
+ struct mipi_csi2phy_lane {
+ 	u8 pos;
+@@ -31,6 +33,13 @@ struct mipi_csi2phy_stream_cfg {
+ 
+ struct mipi_csi2phy_device;
+ 
++struct mipi_csi2phy_port {
++	struct mipi_csi2phy_device *csi2phy;
++	struct phy *phy;
++	struct mipi_csi2phy_stream_cfg cfg;
++	unsigned int id;
++};
++
+ struct mipi_csi2phy_hw_ops {
+ 	void (*hw_version_read)(struct mipi_csi2phy_device *csi2phy_dev);
+ 	void (*reset)(struct mipi_csi2phy_device *csi2phy_dev);
+@@ -47,9 +56,18 @@ struct mipi_csi2phy_lane_regs {
+ 	const u32 param_type;
+ };
+ 
++struct mipi_csi2phy_settle_regs {
++	u32 data[CSI2_MAX_DATA_LANES];
++	u32 clk;
++	u32 combo_clk;
++};
++
+ struct mipi_csi2phy_device_regs {
+ 	const struct mipi_csi2phy_lane_regs *init_seq;
+ 	const int lane_array_size;
++	const struct mipi_csi2phy_lane_regs *split_init_seq;
++	const int split_lane_array_size;
++	const struct mipi_csi2phy_settle_regs *settle;
+ 	const u32 common_regs_offset;
+ };
+ 
+@@ -74,9 +92,6 @@ struct mipi_csi2phy_soc_cfg {
+ 
+ struct mipi_csi2phy_device {
+ 	struct device *dev;
+-	u8 phy_mode;
+-
+-	struct phy *phy;
+ 	void __iomem *base;
+ 
+ 	struct clk_bulk_data *clks;
+@@ -87,7 +102,10 @@ struct mipi_csi2phy_device {
+ 	struct dev_pm_domain_list *pd_list;
+ 
+ 	const struct mipi_csi2phy_soc_cfg *soc_cfg;
+-	struct mipi_csi2phy_stream_cfg stream_cfg;
++	struct mipi_csi2phy_port ports[CSI2_MAX_STREAMS];
++	struct mutex lock;
++	unsigned long active_mask;
++	bool combo_mode;
+ 
+ 	u32 hw_version;
+ };
