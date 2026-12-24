@@ -9,9 +9,9 @@
  dtb-$(CONFIG_ARCH_QCOM)	+= sda660-inforce-ifc6560.dtb
  dtb-$(CONFIG_ARCH_QCOM)	+= sdm450-lenovo-tbx605f.dtb
  dtb-$(CONFIG_ARCH_QCOM)	+= sdm450-motorola-ali.dtb
---- /dev/null	2026-12-21 15:55:52.062528999 +0100
-+++ b/arch/arm64/boot/dts/qcom/sc8280xp-ntmer-tw220.dts	2026-12-21 16:16:14.697276020 +0100
-@@ -0,0 +1,1715 @@
+--- /dev/null	2026-12-21 23:23:50.999446051 +0100
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-ntmer-tw220.dts	2026-12-21 23:38:49.901274189 +0100
+@@ -0,0 +1,1722 @@
 +// SPDX-License-Identifier: BSD-3-Clause
 +/*
 + * Copyright (c) 2021, The Linux Foundation. All rights reserved.
@@ -74,8 +74,8 @@
 +	gpio-leds {
 +		compatible = "gpio-leds";
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&camf_indicator_en>, <&camr_indicator_en>;
++		pinctrl-names = "default";
 +
 +		flash_camf: led-front-camera-indicator {
 +			label = "white:front-camera-indicator";
@@ -97,6 +97,27 @@
 +			default-state = "off";
 +			/* Reuse as a panic indicator until we get a "camera on" trigger */
 +			panic-indicator;
++		};
++	};
++
++	nvme-connector {
++		compatible = "pcie-m2-m-connector";
++		vpcie3v3-supply = <&vcc_nvme_3v3>;
++
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
++
++			port@0 {
++				reg = <0>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				nvme_pcie_ep: endpoint@0 {
++					reg = <0>;
++					remote-endpoint = <&pcie2a_ep>;
++				};
++			};
 +		};
 +	};
 +
@@ -180,6 +201,24 @@
 +		};
 +	};
 +
++	vreg_wsa: regulator-wsa {
++		compatible = "regulator-fixed";
++
++		regulator-name = "vreg_wsa";
++		regulator-min-microvolt = <3600000>;
++		regulator-max-microvolt = <3600000>;
++
++		gpio = <&tlmm 28 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		regulator-always-on;
++		regulator-boot-on;
++
++		regulator-state-mem {
++			regulator-off-in-suspend;
++		};
++	};
++
 +	vreg_ts_vddio: regulator-ts-vddio {
 +		compatible = "regulator-fixed";
 +
@@ -190,8 +229,8 @@
 +		gpio = <&tlmm 90 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&ts_vddio_en>;
++		pinctrl-names = "default";
 +	};
 +
 +	vreg_ts_avdd: regulator-ts-avdd {
@@ -204,8 +243,8 @@
 +		gpio = <&tlmm 56 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&ts_avdd_en>;
++		pinctrl-names = "default";
 +
 +		vin-supply = <&vreg_misc_3p3>;
 +	};
@@ -220,8 +259,8 @@
 +		gpio = <&pmc8280_1_gpios 1 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&misc_3p3_reg_en>;
++		pinctrl-names = "default";
 +
 +		regulator-boot-on;
 +	};
@@ -236,8 +275,8 @@
 +		gpio = <&pmc8280_1_gpios 8 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&panel_avdd_reg_en>;
++		pinctrl-names = "default";
 +
 +		startup-delay-us = <5000>;
 +
@@ -256,18 +295,34 @@
 +		regulator-boot-on;
 +	};
 +
-+	vreg_nvme: regulator-nvme {
++	vcc_nvme_3v3: regulator-vcc-nvme-3v3 {
 +		compatible = "regulator-fixed";
 +
-+		regulator-name = "VCC3_SSD";
++		regulator-name = "vcc_nvme_3v3";
 +		regulator-min-microvolt = <3300000>;
 +		regulator-max-microvolt = <3300000>;
 +
 +		gpio = <&tlmm 135 GPIO_ACTIVE_HIGH>;
 +		enable-active-high;
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&nvme_reg_en>;
++		pinctrl-names = "default";
++
++		regulator-boot-on;
++	};
++
++	vreg_wlan_3v3: regulator-vcc-wlan-3v3 {
++		compatible = "regulator-fixed";
++
++		regulator-name = "vreg_wlan_3v3";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++
++		gpio = <&pmr735a_gpios 1 GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++
++		pinctrl-0 = <&hastings_reg_en>;
++		pinctrl-names = "default";
 +
 +		regulator-boot-on;
 +	};
@@ -275,25 +330,9 @@
 +	vreg_vph_pwr: regulator-vph-pwr {
 +		compatible = "regulator-fixed";
 +
-+		regulator-name = "VPH_VCC3R9";
-+		regulator-min-microvolt = <3900000>;
-+		regulator-max-microvolt = <3900000>;
-+	};
-+
-+	vreg_wlan: regulator-wlan {
-+		compatible = "regulator-fixed";
-+
-+		regulator-name = "VCC_WLAN_3R9";
-+		regulator-min-microvolt = <3900000>;
-+		regulator-max-microvolt = <3900000>;
-+
-+		gpio = <&pmr735a_gpios 1 GPIO_ACTIVE_HIGH>;
-+		enable-active-high;
-+
-+		pinctrl-names = "default";
-+		pinctrl-0 = <&hastings_reg_en>;
-+
-+		regulator-boot-on;
++		regulator-name = "vph_pwr";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
 +	};
 +
 +	thermal-zones {
@@ -369,8 +408,8 @@
 +		enable-gpios = <&tlmm 101 GPIO_ACTIVE_LOW>;
 +		select-gpios = <&tlmm 164 GPIO_ACTIVE_HIGH>;
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&usb0_sbu_default>;
++		pinctrl-names = "default";
 +
 +		mode-switch;
 +		orientation-switch;
@@ -388,8 +427,8 @@
 +		enable-gpios = <&tlmm 48 GPIO_ACTIVE_LOW>;
 +		select-gpios = <&tlmm 47 GPIO_ACTIVE_HIGH>;
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&usb1_sbu_default>;
++		pinctrl-names = "default";
 +
 +		mode-switch;
 +		orientation-switch;
@@ -401,66 +440,44 @@
 +		};
 +	};
 +
-+	wcn6855-pmu {
-+		compatible = "qcom,wcn6855-pmu";
++	wlan-connector {
++		compatible = "pcie-m2-e-connector";
 +
-+		pinctrl-0 = <&bt_default>, <&wlan_en>;
++		vpcie3v3-supply = <&vreg_wlan_3v3>;
++		vpcie1v8-supply = <&vreg_s10b>;
++		w-disable1-gpios = <&tlmm 134 GPIO_ACTIVE_LOW>;
++		w-disable2-gpios = <&tlmm 133 GPIO_ACTIVE_HIGH>;
++		uart-wake-gpios = <&tlmm 130 GPIO_ACTIVE_LOW>;
++
++		pinctrl-0 = <&wcn_wlan_bt_en>;
 +		pinctrl-names = "default";
 +
-+		wlan-enable-gpios = <&tlmm 134 GPIO_ACTIVE_HIGH>;
-+		bt-enable-gpios = <&tlmm 133 GPIO_ACTIVE_HIGH>;
-+		swctrl-gpios = <&tlmm 132 GPIO_ACTIVE_HIGH>;
++		ports {
++			#address-cells = <1>;
++			#size-cells = <0>;
 +
-+		vddio-supply = <&vreg_s10b>;
-+		vddaon-supply = <&vreg_s12b>;
-+		vddpmu-supply = <&vreg_s12b>;
-+		vddpmumx-supply = <&vreg_s12b>;
-+		vddpmucx-supply = <&vreg_s12b>;
-+		vddrfa0p95-supply = <&vreg_s12b>;
-+		vddrfa1p3-supply = <&vreg_s11b>;
-+		vddrfa1p9-supply = <&vreg_s1c>;
-+		vddpcie1p3-supply = <&vreg_s11b>;
-+		vddpcie1p9-supply = <&vreg_s1c>;
++			/* PCIe interface for Wi-Fi */
++			port@0 {
++				reg = <0>;
++				#address-cells = <1>;
++				#size-cells = <0>;
 +
-+		regulators {
-+			vreg_pmu_rfa_cmn_0p8: ldo0 {
-+				regulator-name = "vreg_pmu_rfa_cmn_0p8";
++				wlan_pcie_ep: endpoint@0 {
++					reg = <0>;
++					remote-endpoint = <&pcie4_ep>;
++				};
 +			};
 +
-+			vreg_pmu_aon_0p8: ldo1 {
-+				regulator-name = "vreg_pmu_aon_0p8";
-+			};
++			/* UART interface for BT */
++			port@3 {
++				reg = <3>;
++				#address-cells = <1>;
++				#size-cells = <0>;
 +
-+			vreg_pmu_wlcx_0p8: ldo2 {
-+				regulator-name = "vreg_pmu_wlcx_0p8";
-+			};
-+
-+			vreg_pmu_wlmx_0p8: ldo3 {
-+				regulator-name = "vreg_pmu_wlmx_0p8";
-+			};
-+
-+			vreg_pmu_btcmx_0p8: ldo4 {
-+				regulator-name = "vreg_pmu_btcmx_0p8";
-+			};
-+
-+			vreg_pmu_pcie_1p8: ldo5 {
-+				regulator-name = "vreg_pmu_pcie_1p8";
-+			};
-+
-+			vreg_pmu_pcie_0p9: ldo6 {
-+				regulator-name = "vreg_pmu_pcie_0p9";
-+			};
-+
-+			vreg_pmu_rfa_0p8: ldo7 {
-+				regulator-name = "vreg_pmu_rfa_0p8";
-+			};
-+
-+			vreg_pmu_rfa_1p2: ldo8 {
-+				regulator-name = "vreg_pmu_rfa_1p2";
-+			};
-+
-+			vreg_pmu_rfa_1p7: ldo9 {
-+				regulator-name = "vreg_pmu_rfa_1p7";
++				wlan_uart_ep: endpoint@0 {
++					reg = <0>;
++					remote-endpoint = <&uart2_ep>;
++				};
 +			};
 +		};
 +	};
@@ -503,6 +520,9 @@
 +			regulator-min-microvolt = <912000>;
 +			regulator-max-microvolt = <912000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l2b: ldo2 {
@@ -518,6 +538,9 @@
 +			regulator-max-microvolt = <1200000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 +			regulator-boot-on;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l4b: ldo4 {
@@ -525,6 +548,9 @@
 +			regulator-min-microvolt = <912000>;
 +			regulator-max-microvolt = <912000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l6b: ldo6 {
@@ -533,6 +559,9 @@
 +			regulator-max-microvolt = <880000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 +			regulator-boot-on;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +	};
 +
@@ -559,6 +588,9 @@
 +			regulator-min-microvolt = <1800000>;
 +			regulator-max-microvolt = <1800000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l2c: ldo2 {
@@ -573,6 +605,9 @@
 +			regulator-min-microvolt = <1800000>;
 +			regulator-max-microvolt = <1800000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l12c: ldo12 {
@@ -580,6 +615,9 @@
 +			regulator-min-microvolt = <1800000>;
 +			regulator-max-microvolt = <1800000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l13c: ldo13 {
@@ -587,6 +625,9 @@
 +			regulator-min-microvolt = <3072000>;
 +			regulator-max-microvolt = <3072000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_bob: bob {
@@ -612,6 +653,9 @@
 +			regulator-min-microvolt = <3072000>;
 +			regulator-max-microvolt = <3072000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l3d: ldo3 {
@@ -619,6 +663,9 @@
 +			regulator-min-microvolt = <1200000>;
 +			regulator-max-microvolt = <1200000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l4d: ldo4 {
@@ -626,6 +673,9 @@
 +			regulator-min-microvolt = <1200000>;
 +			regulator-max-microvolt = <1200000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l6d: ldo6 {
@@ -633,6 +683,9 @@
 +			regulator-min-microvolt = <880000>;
 +			regulator-max-microvolt = <880000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l7d: ldo7 {
@@ -640,6 +693,9 @@
 +			regulator-min-microvolt = <3072000>;
 +			regulator-max-microvolt = <3072000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l8d: ldo8 {
@@ -647,6 +703,9 @@
 +			regulator-min-microvolt = <912000>;
 +			regulator-max-microvolt = <912000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l9d: ldo9 {
@@ -655,6 +714,9 @@
 +			regulator-max-microvolt = <912000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
 +			regulator-always-on;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +
 +		vreg_l10d: ldo10 {
@@ -662,6 +724,9 @@
 +			regulator-min-microvolt = <912000>;
 +			regulator-max-microvolt = <912000>;
 +			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
++			regulator-allow-set-load;
++			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
++						   RPMH_REGULATOR_MODE_HPM>;
 +		};
 +	};
 +};
@@ -736,8 +801,8 @@
 +		enable-gpios = <&tlmm 55 GPIO_ACTIVE_HIGH>;
 +		mode-gpios = <&tlmm 25 GPIO_ACTIVE_HIGH>;
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&disp_reset_n>, <&disp_reg_en>;
++		pinctrl-names = "default";
 +
 +		ports {
 +			#address-cells = <1>;
@@ -794,8 +859,8 @@
 +&i2c11 {
 +	clock-frequency = <400000>;
 +
++	pinctrl-0 = <&qup_i2c11_data_clk>;
 +	pinctrl-names = "default";
-+	pinctrl-0 = <&i2c11_default>;
 +
 +	status = "okay";
 +
@@ -812,8 +877,8 @@
 +		vdd-l6-supply = <&vreg_bob>;
 +		vdd-l7-supply = <&vreg_bob>;
 +
-+		pinctrl-names = "default";
 +		pinctrl-0 = <&pm8008_default>;
++		pinctrl-names = "default";
 +
 +		gpio-controller;
 +		#gpio-cells = <2>;
@@ -873,7 +938,7 @@
 +&spi22 {
 +	status = "okay";
 +
-+	pinctrl-0 = <&spi22_default>;
++	pinctrl-0 = <&qup_spi22_data_clk>, <&qup_spi22_cs>;
 +	pinctrl-names = "default";
 +
 +	touchscreen@0 {
@@ -896,12 +961,23 @@
 +};
 +
 +&pcie2a {
-+	vddpe-3v3-supply = <&vreg_nvme>;
-+
-+	pinctrl-names = "default";
 +	pinctrl-0 = <&pcie2a_default>;
++	pinctrl-names = "default";
 +
 +	status = "okay";
++};
++
++&pcie2a_port0 {
++	compatible = "pciclass,0604";
++
++	reset-gpios = <&tlmm 143 GPIO_ACTIVE_LOW>;
++	wake-gpios = <&tlmm 145 GPIO_ACTIVE_LOW>;
++
++	port {
++		pcie2a_ep: endpoint {
++			remote-endpoint = <&nvme_pcie_ep>;
++		};
++	};
 +};
 +
 +&pcie2a_phy {
@@ -911,23 +987,18 @@
 +	status = "okay";
 +};
 +
-+&pcie2a_port0 {
-+	reset-gpios = <&tlmm 143 GPIO_ACTIVE_LOW>;
-+	wake-gpios = <&tlmm 145 GPIO_ACTIVE_LOW>;
-+};
-+
 +&pcie4 {
 +	max-link-speed = <2>;
 +
-+	vddpe-3v3-supply = <&vreg_wlan>;
-+
-+	pinctrl-names = "default";
 +	pinctrl-0 = <&pcie4_default>;
++	pinctrl-names = "default";
 +
 +	status = "okay";
 +};
 +
 +&pcie4_port0 {
++	compatible = "pciclass,0604";
++
 +	reset-gpios = <&tlmm 141 GPIO_ACTIVE_LOW>;
 +	wake-gpios = <&tlmm 139 GPIO_ACTIVE_LOW>;
 +
@@ -935,18 +1006,14 @@
 +		compatible = "pci17cb,1103";
 +		reg = <0x10000 0x0 0x0 0x0 0x0>;
 +
-+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
-+		vddaon-supply = <&vreg_pmu_aon_0p8>;
-+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
-+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
-+		vddpcie1p8-supply = <&vreg_pmu_pcie_1p8>;
-+		vddpcie0p9-supply = <&vreg_pmu_pcie_0p9>;
-+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
-+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
-+		vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
-+
 +		qcom,calibration-variant = "NTM_TW220";
 +		local-mac-address = [ D0 96 86 61 07 CF ];
++	};
++
++	port {
++		pcie4_ep: endpoint {
++			remote-endpoint = <&wlan_pcie_ep>;
++		};
 +	};
 +};
 +
@@ -1134,6 +1201,38 @@
 +	audio-routing = "SpkrLeft IN", "WSA_SPK1 OUT",
 +			"SpkrRight IN", "WSA_SPK2 OUT";
 +
++	dp0-dai-link {
++		link-name = "DP0 Playback";
++
++		cpu {
++			sound-dai = <&q6apmbedai DISPLAY_PORT_RX_0>;
++		};
++
++		codec {
++			sound-dai = <&mdss0_dp0>;
++		};
++
++		platform {
++			sound-dai = <&q6apm>;
++		};
++	};
++
++	dp1-dai-link {
++		link-name = "DP1 Playback";
++
++		cpu {
++			sound-dai = <&q6apmbedai DISPLAY_PORT_RX_1>;
++		};
++
++		codec {
++			sound-dai = <&mdss0_dp1>;
++		};
++
++		platform {
++			sound-dai = <&q6apm>;
++		};
++	};
++
 +	wsa-dai-link {
 +		link-name = "WSA Playback";
 +
@@ -1165,38 +1264,6 @@
 +			sound-dai = <&q6apm>;
 +		};
 +	};
-+
-+	displayport-0-dai-link {
-+		link-name = "DisplayPort0 Playback";
-+
-+		cpu {
-+			sound-dai = <&q6apmbedai DISPLAY_PORT_RX_0>;
-+		};
-+
-+		codec {
-+			sound-dai = <&mdss0_dp0>;
-+		};
-+
-+		platform {
-+			sound-dai = <&q6apm>;
-+		};
-+	};
-+
-+	displayport-1-dai-link {
-+		link-name = "DisplayPort1 Playback";
-+
-+		cpu {
-+			sound-dai = <&q6apmbedai DISPLAY_PORT_RX_1>;
-+		};
-+
-+		codec {
-+			sound-dai = <&mdss0_dp1>;
-+		};
-+
-+		platform {
-+			sound-dai = <&q6apm>;
-+		};
-+	};
 +};
 +
 +&swr0 {
@@ -1205,30 +1272,40 @@
 +	left_spkr: wsa8830-left@0,1 {
 +		compatible = "sdw10217020200";
 +		reg = <0 1>;
++
++		vdd-supply = <&vreg_s10b>;
++
++		powerdown-gpios = <&tlmm 178 GPIO_ACTIVE_LOW>;
++
 +		pinctrl-0 = <&spkr_1_sd_n_default>;
 +		pinctrl-names = "default";
-+		powerdown-gpios = <&tlmm 178 GPIO_ACTIVE_LOW>;
++
 +		#thermal-sensor-cells = <0>;
 +		sound-name-prefix = "SpkrLeft";
 +		#sound-dai-cells = <0>;
-+		vdd-supply = <&vreg_s10b>;
 +	};
 +
 +	right_spkr: wsa8830-right@0,2 {
 +		compatible = "sdw10217020200";
 +		reg = <0 2>;
++
 +		pinctrl-0 = <&spkr_2_sd_n_default>;
 +		pinctrl-names = "default";
++
++		vdd-supply = <&vreg_s10b>;
++
 +		powerdown-gpios = <&tlmm 179 GPIO_ACTIVE_LOW>;
++
 +		#thermal-sensor-cells = <0>;
 +		sound-name-prefix = "SpkrRight";
 +		#sound-dai-cells = <0>;
-+		vdd-supply = <&vreg_s10b>;
 +	};
 +};
 +
 +&uart2 {
-+	pinctrl-0 = <&uart2_default>;
++	uart-has-rtscts;
++
++	pinctrl-0 = <&qup_uart2_default>;
 +	pinctrl-names = "default";
 +
 +	status = "okay";
@@ -1236,17 +1313,14 @@
 +	bluetooth {
 +		compatible = "qcom,wcn6855-bt";
 +
-+		vddrfacmn-supply = <&vreg_pmu_rfa_cmn_0p8>;
-+		vddaon-supply = <&vreg_pmu_aon_0p8>;
-+		vddwlcx-supply = <&vreg_pmu_wlcx_0p8>;
-+		vddwlmx-supply = <&vreg_pmu_wlmx_0p8>;
-+		vddbtcmx-supply = <&vreg_pmu_btcmx_0p8>;
-+		vddrfa0p8-supply = <&vreg_pmu_rfa_0p8>;
-+		vddrfa1p2-supply = <&vreg_pmu_rfa_1p2>;
-+		vddrfa1p8-supply = <&vreg_pmu_rfa_1p7>;
-+
 +		local-bd-address = [ D0 96 86 61 0C E3 ];
 +		max-speed = <3200000>;
++	};
++
++	port {
++		uart2_ep: endpoint {
++			remote-endpoint = <&wlan_uart_ep>;
++		};
 +	};
 +};
 +
@@ -1379,12 +1453,12 @@
 +};
 +
 +&vamacro {
-+	pinctrl-0 = <&dmic01_default>, <&dmic23_default>;
-+	pinctrl-names = "default";
-+
 +	vdd-micb-supply = <&vreg_s10b>;
 +
-+	qcom,dmic-sample-rate = <4800000>;
++	pinctrl-0 = <&dmic01_default>;
++	pinctrl-names = "default";
++
++	qcom,dmic-sample-rate = <2400000>;
 +
 +	status = "okay";
 +};
@@ -1433,21 +1507,6 @@
 +&tlmm {
 +	gpio-reserved-ranges = <70 2>, <74 6>, <125 2>, <128 2>, <154 4>;
 +
-+	bt_default: bt-default-state {
-+		hstp-bt-en-pins {
-+			pins = "gpio133";
-+			function = "gpio";
-+			drive-strength = <16>;
-+			bias-disable;
-+		};
-+
-+		hstp-sw-ctrl-pins {
-+			pins = "gpio132";
-+			function = "gpio";
-+			bias-pull-down;
-+		};
-+	};
-+
 +	camf_indicator_en: camf-indicator-en-state {
 +		pins = "gpio44";
 +		function = "gpio";
@@ -1466,20 +1525,6 @@
 +		pins = "gpio107";
 +		function = "gpio";
 +		bias-disable;
-+	};
-+
-+	i2c1_default: i2c1-default-state {
-+		pins = "gpio158", "gpio159";
-+		function = "qup1";
-+		drive-strength = <2>;
-+		bias-pull-up;
-+	};
-+
-+	i2c11_default: i2c11-default-state {
-+		pins = "gpio18", "gpio19";
-+		function = "qup11";
-+		drive-strength = <2>;
-+		bias-pull-up;
 +	};
 +
 +	disp_reset_n: disp-reset-n-state {
@@ -1504,7 +1549,6 @@
 +			bias-pull-up;
 +		};
 +	};
-+
 +
 +	nvme_reg_en: nvme-reg-en-state {
 +		pins = "gpio135";
@@ -1575,23 +1619,6 @@
 +		};
 +	};
 +
-+	spi22_default: spi22-default-state {
-+		cs-pins {
-+			pins = "gpio86";
-+			function = "qup22";
-+			drive-strength = <2>;
-+			bias-pull-down;
-+		};
-+
-+		data-clk-pins {
-+			/* MISO, MOSI, CLK */
-+			pins = "gpio83", "gpio84", "gpio85";
-+			function = "qup22";
-+			drive-strength = <2>;
-+			bias-pull-down;
-+		};
-+	};
-+
 +	spkr_1_sd_n_default: spkr-1-sd-n-default-state {
 +		perst-n-pins {
 +			pins = "gpio178";
@@ -1642,43 +1669,7 @@
 +		bias-disable;
 +	};
 +
-+	uart2_default: uart2-default-state {
-+		cts-pins {
-+			pins = "gpio121";
-+			function = "qup2";
-+			bias-bus-hold;
-+		};
-+
-+		rts-pins {
-+			pins = "gpio122";
-+			function = "qup2";
-+			drive-strength = <2>;
-+			bias-disable;
-+		};
-+
-+		rx-pins {
-+			pins = "gpio124";
-+			function = "qup2";
-+			bias-pull-up;
-+		};
-+
-+		tx-pins {
-+			pins = "gpio123";
-+			function = "qup2";
-+			drive-strength = <2>;
-+			bias-disable;
-+		};
-+	};
-+
 +	usb0_sbu_default: usb0-sbu-state {
-+		control-pins {
-+			pins = "gpio167";
-+			function = "gpio";
-+			bias-pull-up;
-+			drive-strength = <2>;
-+			output-high;
-+		};
-+
 +		oe-n-pins {
 +			pins = "gpio101";
 +			function = "gpio";
@@ -1693,17 +1684,17 @@
 +			bias-disable;
 +			drive-strength = <16>;
 +		};
-+	};
 +
-+	usb1_sbu_default: usb1-sbu-state {
-+		control-pins {
-+			pins = "gpio50";
++		mode-pins {
++			pins = "gpio167";
 +			function = "gpio";
 +			bias-pull-up;
 +			drive-strength = <2>;
 +			output-high;
 +		};
++	};
 +
++	usb1_sbu_default: usb1-sbu-state {
 +		oe-n-pins {
 +			pins = "gpio48";
 +			function = "gpio";
@@ -1718,12 +1709,28 @@
 +			bias-disable;
 +			drive-strength = <16>;
 +		};
++
++		mode-pins {
++			pins = "gpio50";
++			function = "gpio";
++			bias-pull-up;
++			drive-strength = <2>;
++			output-high;
++		};
 +	};
 +
-+	wlan_en: wlan-en-state {
-+		pins = "gpio134";
-+		function = "gpio";
-+		drive-strength = <8>;
-+		bias-pull-down;
++	wcn_wlan_bt_en: wcn-wlan-en-state {
++		hstp-wlan-bt-en-pins {
++			pins = "gpio133", "gpio134";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++
++		hstp-sw-ctrl-pins {
++			pins = "gpio132";
++			function = "gpio";
++			bias-pull-down;
++		};
 +	};
 +};
