@@ -1,0 +1,38 @@
+Since the USB GDSCs were switched to retention, the CX rail can be
+collapsed during system suspend. The DWC3 controller memories are only
+kept across that if FORCE_MEM_CORE_ON is set in the master clock branch,
+which is not the case. xHCI resumes without resetting the controller
+when its saved state looks intact, and the controller then works from
+corrupted memory contents.
+
+On a Radxa DragonStation 6, the multiport controller wrote to an
+unmapped IOVA right after such a resume, triggering an SMMU fault and a
+Host System Error, and stayed dead until the next resume reinitialized
+it. Setting FORCE_MEM_CORE_ON on its master clock fixed that.
+
+The Qualcomm ACPI tables for SC8280XP force the core memories of the
+primary, secondary and multiport master clocks on in every power state
+except D3, where the controller is reinitialized and its GDSC turned
+off. Do the same for all three controllers.
+
+Fixes: 27da533af9b0 ("clk: qcom: gcc-sc8280xp: use retention for USB power domains")
+Cc: stable@vger.kernel.org
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+---
+ drivers/clk/qcom/gcc-sc8280xp.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/clk/qcom/gcc-sc8280xp.c b/drivers/clk/qcom/gcc-sc8280xp.c
+index 2e32fcc5546c..566c6414e6ac 100644
+--- a/drivers/clk/qcom/gcc-sc8280xp.c
++++ b/drivers/clk/qcom/gcc-sc8280xp.c
+@@ -7525,6 +7525,9 @@ static void clk_sc8280xp_regs_configure(struct device *dev, struct regmap *regma
+ {
+ 	qcom_branch_set_force_mem_core(regmap, gcc_usb4_sys_clk, true);
+ 	qcom_branch_set_force_mem_core(regmap, gcc_usb4_1_sys_clk, true);
++	qcom_branch_set_force_mem_core(regmap, gcc_usb30_mp_master_clk, true);
++	qcom_branch_set_force_mem_core(regmap, gcc_usb30_prim_master_clk, true);
++	qcom_branch_set_force_mem_core(regmap, gcc_usb30_sec_master_clk, true);
+ }
+ 
+ static const struct qcom_cc_driver_data gcc_sc8280xp_driver_data = {

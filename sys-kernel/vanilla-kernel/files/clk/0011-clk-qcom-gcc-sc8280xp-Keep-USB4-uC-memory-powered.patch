@@ -1,0 +1,36 @@
+On SC8280XP, the USB4 uC's RAM contents may not be retained correctly
+by default. Set the corresponding signals to force it.
+
+Fixes: d65d005f9a6c ("clk: qcom: add sc8280xp GCC driver")
+Signed-off-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Reviewed-by: Abel Vesa <abel.vesa@oss.qualcomm.com>
+Link: https://patch.msgid.link/20261124-topic-8280_usb4_clks-v1-3-be083a711eb4@oss.qualcomm.com
+Signed-off-by: Bjorn Andersson <andersson@kernel.org>
+(cherry picked from commit 4e6c474528c2b417468d7d07039c3ea89a28e403)
+---
+ drivers/clk/qcom/gcc-sc8280xp.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/clk/qcom/gcc-sc8280xp.c b/drivers/clk/qcom/gcc-sc8280xp.c
+index 7fe5ad529de0..2e32fcc5546c 100644
+--- a/drivers/clk/qcom/gcc-sc8280xp.c
++++ b/drivers/clk/qcom/gcc-sc8280xp.c
+@@ -7521,11 +7521,18 @@ static const u32 gcc_sc8280xp_critical_cbcrs[] = {
+ 	0xbb028, /* GCC_DISP1_XO_CLK */
+ };
+ 
++static void clk_sc8280xp_regs_configure(struct device *dev, struct regmap *regmap)
++{
++	qcom_branch_set_force_mem_core(regmap, gcc_usb4_sys_clk, true);
++	qcom_branch_set_force_mem_core(regmap, gcc_usb4_1_sys_clk, true);
++}
++
+ static const struct qcom_cc_driver_data gcc_sc8280xp_driver_data = {
+ 	.clk_cbcrs = gcc_sc8280xp_critical_cbcrs,
+ 	.num_clk_cbcrs = ARRAY_SIZE(gcc_sc8280xp_critical_cbcrs),
+ 	.dfs_rcgs = gcc_dfs_clocks,
+ 	.num_dfs_rcgs = ARRAY_SIZE(gcc_dfs_clocks),
++	.clk_regs_configure = clk_sc8280xp_regs_configure,
+ };
+ 
+ static const struct qcom_cc_desc gcc_sc8280xp_desc = {
