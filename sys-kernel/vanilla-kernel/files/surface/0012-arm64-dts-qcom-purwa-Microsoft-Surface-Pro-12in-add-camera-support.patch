@@ -39,7 +39,7 @@
  		};
  
  		vreg_l8b_3p0: ldo8 {
-@@ -751,6 +767,232 @@
+@@ -751,6 +767,250 @@
  						   RPMH_REGULATOR_MODE_HPM>;
  		};
  	};
@@ -160,7 +160,7 @@
 +	};
 +};
 +
-+/*&cci0_i2c0 {
++&cci0_i2c0 {
 +	camera@10 {
 +		compatible = "st,vd55g1";
 +		reg = <0x10>;
@@ -175,6 +175,7 @@
 +
 +		st,leds = <2>;
 +		orientation = <2>;
++		flash-leds = <&ir_flash>;
 +
 +		vcore-supply = <&vreg_l2m_1p2>;
 +		vddio-supply = <&vreg_l4m_1p8>;
@@ -188,7 +189,7 @@
 +			};
 +		};
 +	};
-+};*/
++};
 +
 +&cci1_i2c1 {
 +	camera@36 {
@@ -251,24 +252,41 @@
 +};
 +
 +&csiphy4_in_port {
-+	csiphy4_in_ep0: endpoint {
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	csiphy4_in_ep0: endpoint@0 {
++		reg = <0>;
 +		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
 +		data-lanes = <1 2>;
 +		remote-endpoint = <&ov02c10_ep>;
 +	};
 +
-+	/*csiphy4_in_ep1: endpoint@1 {
++	csiphy4_in_ep1: endpoint@1 {
++		reg = <1>;
 +		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
-+		data-lanes = <1>;
++		data-lanes = <3>;
 +		remote-endpoint = <&vd55g1_ep>;
-+	};*/
++	};
 +};
 +
 +&csiphy4_out_port {
 +	csiphy4_out_ep: endpoint {
 +		remote-endpoint = <&camss_csiphy4_inep>;
 +	};
++};
 +
++&pm8550_flash {
++	status = "okay";
++
++	ir_flash: led-0 {
++		function = LED_FUNCTION_FLASH;
++		color = <LED_COLOR_ID_IR>;
++		led-sources = <4>;
++		led-max-microamp = <180000>;
++		flash-max-microamp = <700000>;
++		flash-max-timeout-us = <1280000>;
++	};
  };
  
  &gpu {
