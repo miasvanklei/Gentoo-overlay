@@ -6,8 +6,7 @@ actual reserved system memory), it does not really belong under
 space, and does not describe the system physical memory to make it
 qualify under reserved-memory. Given this, place "iommu-addresses"
 inside reserved-memory only when it is paired with a "reg", otherwise,
-define it within the device own node. It was discussed here:
-https://lore.kernel.org/all/662f7093-fb0a-4564-9ca0-98e03e68ba9a@kernel.org
+define it within the device own node.
 
 Existing "iommu-addresses" property expects a phandle, which does
 not make sense when the property is defined within the device node.
@@ -15,20 +14,21 @@ not make sense when the property is defined within the device node.
 when there is no backing "reg".
 
 Suggested-by: Rob Herring <robh@kernel.org>
+Link: https://lore.kernel.org/all/CAL_JsqLGOz7Fh=AsM+g84=Uko10YXU4QN1buApD3CJMkOmsebA@mail.gmail.com/
 Reviewed-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
 Reviewed-by: Krzysztof Kozlowski <krzk@kernel.org>
 Co-developed-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
 Signed-off-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
 Signed-off-by: Vikash Garodia <vikash.garodia@oss.qualcomm.com>
 ---
- drivers/iommu/of_iommu.c | 107 +++++++++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 107 insertions(+)
+ drivers/iommu/of_iommu.c | 104 +++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 104 insertions(+)
 
 diff --git a/drivers/iommu/of_iommu.c b/drivers/iommu/of_iommu.c
-index 6675fc900e6c2d55b34c61dc9effaeb48e24f18f..2ee5490ba3572cd9f2d2b7655cbe93055ac87d03 100644
+index 6675fc900e6c2d55b34c61dc9effaeb48e24f18f..32f91c1c8125fb1021ba93ed4ec1173ab57d367f 100644
 --- a/drivers/iommu/of_iommu.c
 +++ b/drivers/iommu/of_iommu.c
-@@ -190,6 +190,111 @@ iommu_resv_region_get_type(struct device *dev,
+@@ -190,6 +190,108 @@ iommu_resv_region_get_type(struct device *dev,
  	return IOMMU_RESV_RESERVED;
  }
  
@@ -50,12 +50,12 @@ index 6675fc900e6c2d55b34c61dc9effaeb48e24f18f..2ee5490ba3572cd9f2d2b7655cbe9305
 +		phys_addr_t start;
 +		phys_addr_t end;
 +	} *pos, *new, *next_range;
-+	int size, prot = IOMMU_READ | IOMMU_WRITE;
 +	struct iommu_resv_region *region;
 +	const __be32 *maps, *end;
 +	struct list_head *prev;
 +	phys_addr_t next = 0;
 +	LIST_HEAD(ranges);
++	int size;
 +
 +	maps = of_get_property(dev->of_node, "iommu-ranges", &size);
 +	if (!maps)
@@ -104,12 +104,9 @@ index 6675fc900e6c2d55b34c61dc9effaeb48e24f18f..2ee5490ba3572cd9f2d2b7655cbe9305
 +	if (list_empty(&ranges))
 +		return;
 +
-+	if (of_dma_is_coherent(dev->of_node))
-+		prot |= IOMMU_CACHE;
-+
 +	list_for_each_entry_safe(pos, next_range, &ranges, node) {
 +		if (pos->start > next) {
-+			region = iommu_alloc_resv_region(next, pos->start - next, prot,
++			region = iommu_alloc_resv_region(next, pos->start - next, 0,
 +							 IOMMU_RESV_RESERVED, GFP_KERNEL);
 +			if (region)
 +				list_add_tail(&region->list, list);
@@ -125,8 +122,8 @@ index 6675fc900e6c2d55b34c61dc9effaeb48e24f18f..2ee5490ba3572cd9f2d2b7655cbe9305
 +		kfree(pos);
 +	}
 +
-+	region = iommu_alloc_resv_region(next, PHYS_ADDR_MAX - next,
-+					 prot, IOMMU_RESV_RESERVED, GFP_KERNEL);
++	region = iommu_alloc_resv_region(next, PHYS_ADDR_MAX - next, 0,
++					 IOMMU_RESV_RESERVED, GFP_KERNEL);
 +	if (region)
 +		list_add_tail(&region->list, list);
 +
@@ -140,7 +137,7 @@ index 6675fc900e6c2d55b34c61dc9effaeb48e24f18f..2ee5490ba3572cd9f2d2b7655cbe9305
  /**
   * of_iommu_get_resv_regions - reserved region driver helper for device tree
   * @dev: device for which to get reserved regions
-@@ -264,5 +369,7 @@ void of_iommu_get_resv_regions(struct device *dev, struct list_head *list)
+@@ -264,5 +366,7 @@ void of_iommu_get_resv_regions(struct device *dev, struct list_head *list)
  			}
  		}
  	}
