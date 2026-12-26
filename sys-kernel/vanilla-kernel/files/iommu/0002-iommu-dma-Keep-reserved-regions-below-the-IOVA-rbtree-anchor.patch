@@ -27,14 +27,14 @@ Co-developed-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
 Signed-off-by: Vishnu Reddy <busanna.reddy@oss.qualcomm.com>
 Signed-off-by: Vikash Garodia <vikash.garodia@oss.qualcomm.com>
 ---
- drivers/iommu/dma-iommu.c | 32 ++++++++++++++++++++------------
- 1 file changed, 20 insertions(+), 12 deletions(-)
+ drivers/iommu/dma-iommu.c | 29 +++++++++++++++++++----------
+ 1 file changed, 19 insertions(+), 10 deletions(-)
 
 diff --git a/drivers/iommu/dma-iommu.c b/drivers/iommu/dma-iommu.c
-index b66e83cfbc5f195a46d286d376068fcc13148611..2ee30df470730fd03b5dc46b46e3eaba2df130d6 100644
+index 4af53712023623b21c0bff359b18a74c42db6082..3a1c46110a252db1154201ae1c18d773d17b9a28 100644
 --- a/drivers/iommu/dma-iommu.c
 +++ b/drivers/iommu/dma-iommu.c
-@@ -505,21 +505,34 @@ static int iommu_dma_ranges_sort(void *priv, const struct list_head *a,
+@@ -505,12 +505,27 @@ static int iommu_dma_ranges_sort(void *priv, const struct list_head *a,
  	return res_a->res->start > res_b->res->start;
  }
  
@@ -53,27 +53,25 @@ index b66e83cfbc5f195a46d286d376068fcc13148611..2ee30df470730fd03b5dc46b46e3eaba
 +		reserve_iova(iovad, lo, min(hi, ULONG_MAX - 1));
 +}
 +
- static int iova_reserve_pci_windows(struct pci_dev *dev,
- 		struct iova_domain *iovad)
+ static int iova_reserve_pci_window_fn(phys_addr_t start, phys_addr_t end,
+ 				      void *data)
+ {
+ 	struct iova_domain *iovad = data;
+ 
+-	reserve_iova(iovad, iova_pfn(iovad, start), iova_pfn(iovad, end));
++	iova_reserve_range(iovad, start, end);
+ 	return 0;
+ }
+ 
+@@ -519,7 +534,6 @@ static int iova_reserve_pci_windows(struct pci_dev *dev,
  {
  	struct pci_host_bridge *bridge = pci_find_host_bridge(dev->bus);
  	struct resource_entry *window;
 -	unsigned long lo, hi;
  	phys_addr_t start = 0, end;
+ 	int ret;
  
- 	resource_list_for_each_entry(window, &bridge->windows) {
- 		if (resource_type(window->res) != IORESOURCE_MEM)
- 			continue;
- 
--		lo = iova_pfn(iovad, window->res->start - window->offset);
--		hi = iova_pfn(iovad, window->res->end - window->offset);
--		reserve_iova(iovad, lo, hi);
-+		iova_reserve_range(iovad, window->res->start - window->offset,
-+				   window->res->end - window->offset);
- 	}
- 
- 	/* Get reserved DMA windows from host bridge */
-@@ -528,9 +541,7 @@ static int iova_reserve_pci_windows(struct pci_dev *dev,
+@@ -534,9 +548,7 @@ static int iova_reserve_pci_windows(struct pci_dev *dev,
  		end = window->res->start - window->offset;
  resv_iova:
  		if (end > start) {
@@ -84,7 +82,7 @@ index b66e83cfbc5f195a46d286d376068fcc13148611..2ee30df470730fd03b5dc46b46e3eaba
  		} else if (end < start) {
  			/* DMA ranges should be non-overlapping */
  			dev_err(&dev->dev,
-@@ -568,15 +579,12 @@ static int iova_reserve_iommu_regions(struct device *dev,
+@@ -574,15 +586,12 @@ static int iova_reserve_iommu_regions(struct device *dev,
  
  	iommu_get_resv_regions(dev, &resv_regions);
  	list_for_each_entry(region, &resv_regions, list) {

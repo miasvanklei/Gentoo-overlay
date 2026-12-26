@@ -27,10 +27,10 @@ Signed-off-by: Vikash Garodia <vikash.garodia@oss.qualcomm.com>
  9 files changed, 11 insertions(+), 11 deletions(-)
 
 diff --git a/drivers/iommu/amd/iommu.c b/drivers/iommu/amd/iommu.c
-index 41ee4ad1dcf826cc765c6f198d487620be60281d..f9f8ef919236a28c6514609d2710b7801a67834f 100644
+index 82217d28f12b5632e82f8e3ad904b15f0fcaf92a..3c49f5020e76ac410fffbe398070c85c7334a24b 100644
 --- a/drivers/iommu/amd/iommu.c
 +++ b/drivers/iommu/amd/iommu.c
-@@ -3146,7 +3146,7 @@ static void amd_iommu_get_resv_regions(struct device *dev,
+@@ -3202,7 +3202,7 @@ static void amd_iommu_get_resv_regions(struct device *dev,
  
  	list_for_each_entry(entry, &pci_seg->unity_map, list) {
  		int type, prot = 0;
@@ -40,23 +40,23 @@ index 41ee4ad1dcf826cc765c6f198d487620be60281d..f9f8ef919236a28c6514609d2710b780
  		if (devid < entry->devid_start || devid > entry->devid_end)
  			continue;
 diff --git a/drivers/iommu/intel/iommu.c b/drivers/iommu/intel/iommu.c
-index 5a2e705a2f2e025245d4b42c4a9f765c67d708d4..70e210ca085ff52519376358a3e3b7a01619d7a8 100644
+index e4bfa1a4ad363b786855137ba86f08c6846948c8..ad52260361c5cbad6ee9f48238cff383b8dd310e 100644
 --- a/drivers/iommu/intel/iommu.c
 +++ b/drivers/iommu/intel/iommu.c
-@@ -3535,7 +3535,7 @@ static void intel_iommu_get_resv_regions(struct device *device,
- 					  i, i_dev) {
+@@ -3565,7 +3565,7 @@ static void intel_iommu_get_resv_regions(struct device *device,
+ 			struct device *type_dev = device;
  			struct iommu_resv_region *resv;
  			enum iommu_resv_type type;
 -			size_t length;
 +			resource_size_t length;
  
  			if (i_dev != device &&
- 			    !is_downstream_to_pci_bridge(device, i_dev))
+ 			    !is_downstream_to_pci_bridge(device, i_dev)) {
 diff --git a/drivers/iommu/iommu.c b/drivers/iommu/iommu.c
-index 8da858154949e849ef6bc1d303271883fa4762fc..4412dc39a5e87900f3a22e824a99babdcc9f695f 100644
+index ad84d450eb926ba41e23ecd95d28c887cd535cf1..51c346b7c71728e85473da11b776b2e02dec234f 100644
 --- a/drivers/iommu/iommu.c
 +++ b/drivers/iommu/iommu.c
-@@ -3010,7 +3010,7 @@ void iommu_put_resv_regions(struct device *dev, struct list_head *list)
+@@ -3087,7 +3087,7 @@ void iommu_put_resv_regions(struct device *dev, struct list_head *list)
  EXPORT_SYMBOL(iommu_put_resv_regions);
  
  struct iommu_resv_region *iommu_alloc_resv_region(phys_addr_t start,
@@ -88,7 +88,7 @@ index a18bb60f6f3dfdba853b6e16dd2a8616f6a731c7..5c266511db78910d6fd221af5437cecf
  				if (of_dma_is_coherent(dev->of_node))
  					prot |= IOMMU_CACHE;
 diff --git a/drivers/iommu/virtio-iommu.c b/drivers/iommu/virtio-iommu.c
-index 7fde3ddf231af7fcb6571e3daeaf227552eb17bc..37c48d05c73bf9bab85ed134eac6c6998191405c 100644
+index ec30e02048a58215881457944d7b17dbe2caae3f..3956f2cd15e863a45634756a32f66d3a84cd6884 100644
 --- a/drivers/iommu/virtio-iommu.c
 +++ b/drivers/iommu/virtio-iommu.c
 @@ -483,7 +483,7 @@ static int viommu_add_resv_mem(struct viommu_endpoint *vdev,
@@ -101,7 +101,7 @@ index 7fde3ddf231af7fcb6571e3daeaf227552eb17bc..37c48d05c73bf9bab85ed134eac6c699
  	phys_addr_t start, end;
  	struct iommu_resv_region *region = NULL, *next;
 diff --git a/drivers/of/address.c b/drivers/of/address.c
-index 499d37ceae210ac844eef853aeecbfabaaa5e138..f665432638a6d1cc1ebfc0d2356b813c8c584910 100644
+index f6aceaea4a48609b69bc9c4e1f7d49440aacd71b..1716c784d2b5a5e641e5f78b80670800c92c2a03 100644
 --- a/drivers/of/address.c
 +++ b/drivers/of/address.c
 @@ -655,7 +655,7 @@ EXPORT_SYMBOL(of_translate_dma_address);
@@ -114,7 +114,7 @@ index 499d37ceae210ac844eef853aeecbfabaaa5e138..f665432638a6d1cc1ebfc0d2356b813c
  	struct device_node *parent __free(device_node) = __of_get_dma_parent(dev);
  	u64 address, size;
 diff --git a/drivers/vfio/vfio_iommu_type1.c b/drivers/vfio/vfio_iommu_type1.c
-index f7addfbe1aab4f6fb662b8b2fa66bc02d98b5f03..9f508143505ad9e603af1730e811c30bd5edce16 100644
+index 7723682c9b8995feedd88c6d31ecf349286cf355..26dd8226edc3d107ef6c6f943471163c1b3ba78f 100644
 --- a/drivers/vfio/vfio_iommu_type1.c
 +++ b/drivers/vfio/vfio_iommu_type1.c
 @@ -164,7 +164,7 @@ vfio_iommu_find_iommu_group(struct vfio_iommu *iommu,
