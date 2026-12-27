@@ -1,0 +1,70 @@
+When multiple sensors are attached to the same media device, the
+breadth-first search in SimpleCameraData currently selects the first
+matching path to a video node for each sensor independently. On
+platforms with multiple CSID/VFE pipelines behind a single media
+controller (such as Qualcomm CAMSS), this causes all cameras to claim
+the same intermediate entities and video capture node, resulting in
+-EBUSY errors when starting a second camera concurrently.
+
+Track claimed media entities across sensors during matchDevice() so
+each camera is assigned a disjoint pipeline path.
+
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -267,7 +267,8 @@ class SimpleCameraData : public Camera::Private
+ public:
+ 	SimpleCameraData(SimplePipelineHandler *pipe,
+ 			 unsigned int numStreams,
+-			 MediaEntity *sensor);
++			 MediaEntity *sensor,
++			 std::set<const MediaEntity *> &claimedEntities);
+ 
+ 	bool isValid() const { return sensor_ != nullptr; }
+ 	SimplePipelineHandler *pipe();
+@@ -420,7 +421,8 @@ private:
+ 
+ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 				   unsigned int numStreams,
+-				   MediaEntity *sensor)
++				   MediaEntity *sensor,
++				   std::set<const MediaEntity *> &claimedEntities)
+ 	: Camera::Private(pipe), streams_(numStreams), rawStream_(nullptr)
+ {
+ 	/*
+@@ -478,7 +480,8 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 		for (const MediaPad *pad : pads) {
+ 			for (MediaLink *link : pad->links()) {
+ 				MediaEntity *next = link->sink()->entity();
+-				if (visited.find(next) == visited.end()) {
++				if (visited.find(next) == visited.end() &&
++				    claimedEntities.find(next) == claimedEntities.end()) {
+ 					queue.push({ next, link->sink() });
+ 
+ 					Entity e{ entity, supportsRouting, sinkPad, pad, link };
+@@ -504,6 +507,10 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
+ 		entity = e.entity;
+ 	}
+ 
++	/* Reserve entities in this pipeline so subsequent sensors use disjoint paths. */
++	for (const Entity &e : entities_)
++		claimedEntities.insert(e.entity);
++
+ 	/* Finally also remember the sensor. */
+ 	sensor_ = CameraSensorFactoryBase::create(sensor);
+ 	if (!sensor_)
+@@ -1371,12 +1378,14 @@ bool SimplePipelineHandler::matchDevice(std::shared_ptr<MediaDevice> media,
+ 	 */
+ 	std::vector<std::unique_ptr<SimpleCameraData>> pipelines;
+ 	std::set<MediaEntity *> entities;
++	std::set<const MediaEntity *> claimedEntities;
+ 
+ 	pipelines.reserve(sensors.size());
+ 
+ 	for (MediaEntity *sensor : sensors) {
+ 		std::unique_ptr<SimpleCameraData> data =
+-			std::make_unique<SimpleCameraData>(this, numStreams, sensor);
++			std::make_unique<SimpleCameraData>(this, numStreams, sensor,
++							   claimedEntities);
+ 		if (!data->isValid()) {
+ 			LOG(SimplePipeline, Error)
+ 				<< "No valid pipeline for sensor '"
