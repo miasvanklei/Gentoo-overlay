@@ -1,0 +1,58 @@
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts b/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+index 036b7338b56cd2ed8c81fa2cde8c87bf7be49585..d7af919360a2d62a8644352ea33e89ff7945fa14 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-lenovo-thinkpad-x13s.dts
+@@ -648,20 +648,33 @@ vreg_l10d: ldo10 {
+ };
+ 
+ &camss {
+-	vdda-phy-supply = <&vreg_l6d>;
+-	vdda-pll-supply = <&vreg_l4d>;
++	status = "okay";
++};
++
++&camss_csiphy0_in_port {
++	csiphy0_camss_ep: endpoint {
++		data-lanes = <1 2>;
++		remote-endpoint = <&csiphy0_out_ep>;
++	};
++};
++
++&csiphy0 {
++	vdda-0p9-supply = <&vreg_l6d>;
++	vdda-1p2-supply = <&vreg_l4d>;
+ 
+ 	status = "okay";
++};
+ 
+-	ports {
+-		port@0 {
+-			csiphy0_lanes01_ep: endpoint@0 {
+-				reg = <0>;
+-				clock-lanes = <7>;
+-				data-lanes = <0 1>;
+-				remote-endpoint = <&ov5675_ep>;
+-			};
+-		};
++&csiphy0_in_port {
++	csiphy0_in_ep: endpoint {
++		data-lanes = <1 2>;
++		remote-endpoint = <&ov5675_ep>;
++	};
++};
++
++&csiphy0_out_port {
++	csiphy0_out_ep: endpoint {
++		remote-endpoint = <&csiphy0_camss_ep>;
+ 	};
+ };
+ 
+@@ -694,7 +707,7 @@ port {
+ 			ov5675_ep: endpoint {
+ 				data-lanes = <1 2>;
+ 				link-frequencies = /bits/ 64 <450000000>;
+-				remote-endpoint = <&csiphy0_lanes01_ep>;
++				remote-endpoint = <&csiphy0_in_ep>;
+ 			};
+ 		};
+ 
