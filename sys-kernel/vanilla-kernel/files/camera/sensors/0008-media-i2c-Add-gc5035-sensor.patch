@@ -1,0 +1,2027 @@
+diff --git a/drivers/media/i2c/Kconfig b/drivers/media/i2c/Kconfig
+index 11c30252540e..0e1d78aef885 100644
+--- a/drivers/media/i2c/Kconfig
++++ b/drivers/media/i2c/Kconfig
+@@ -110,6 +110,16 @@ config VIDEO_GC2145
+ 	  To compile this driver as a module, choose M here: the
+ 	  module will be called gc2145.
+ 
++config VIDEO_GC5035
++	tristate "GalaxyCore GC5035 sensor support"
++	select V4L2_CCI_I2C
++	help
++	  This is a Video4Linux2 sensor driver for the GalaxyCore GC5035
++	  5 Mpixel camera.
++
++	  To compile this driver as a module, choose M here: the
++	  module will be called gc5035.
++
+ config VIDEO_HI556
+ 	tristate "Hynix Hi-556 sensor support"
+ 	help
+diff --git a/drivers/media/i2c/Makefile b/drivers/media/i2c/Makefile
+index 59e31af457cd..bb8552bbd11c 100644
+--- a/drivers/media/i2c/Makefile
++++ b/drivers/media/i2c/Makefile
+@@ -42,6 +42,7 @@ obj-$(CONFIG_VIDEO_GC0310) += gc0310.o
+ obj-$(CONFIG_VIDEO_GC05A2) += gc05a2.o
+ obj-$(CONFIG_VIDEO_GC08A3) += gc08a3.o
+ obj-$(CONFIG_VIDEO_GC2145) += gc2145.o
++obj-$(CONFIG_VIDEO_GC5035) += gc5035.o
+ obj-$(CONFIG_VIDEO_HI556) += hi556.o
+ obj-$(CONFIG_VIDEO_HI846) += hi846.o
+ obj-$(CONFIG_VIDEO_HI847) += hi847.o
+diff --git a/drivers/media/i2c/gc5035.c b/drivers/media/i2c/gc5035.c
+new file mode 100644
+index 000000000000..b505434ee314
+--- /dev/null
++++ b/drivers/media/i2c/gc5035.c
+@@ -0,0 +1,1988 @@
++// SPDX-License-Identifier: GPL-2.0
++// Copyright (c) 2020 Bitland Inc.
++// Copyright 2020 Google LLC..
++// Copyright (c) 2022 Intel Corporation.
++
++#include <linux/clk.h>
++#include <linux/device.h>
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regulator/consumer.h>
++
++#include <media/media-entity.h>
++#include <media/v4l2-async.h>
++#include <media/v4l2-cci.h>
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-fwnode.h>
++#include <media/v4l2-subdev.h>
++
++/* External clock frequency supported by the driver */
++#define GC5035_MCLK_RATE				24000000UL
++/* Number of lanes supported by this driver */
++#define GC5035_DATA_LANES				2
++/* Bits per sample of sensor output */
++#define GC5035_BITS_PER_SAMPLE				10
++
++#define GC5035_LINK_FREQ		438000000LL
++
++#define GC5035_PIXEL_RATE		(GC5035_LINK_FREQ * 2LL * GC5035_DATA_LANES / GC5035_BITS_PER_SAMPLE)
++
++#define GC5035_READOUT_WIDTH				2608
++#define GC5035_READOUT_HEIGHT				1960
++
++/* System registers (accessible regardless of the page. */
++
++/* Chip ID */
++#define GC5035_REG_CHIP_ID_H				CCI_REG8(0xf0)
++#define GC5035_REG_CHIP_ID_L				CCI_REG8(0xf1)
++#define GC5035_CHIP_ID						0x5035
++#define GC5035_ID(_msb, _lsb)				((_msb) << 8 | (_lsb))
++
++/* Register page selection register */
++#define GC5035_PAGE_REG					CCI_REG8(0xfe)
++
++/* Page 0 registers */
++
++/* Exposure control */
++#define GC5035_REG_EXPOSURE_H				CCI_REG8(0x03)
++#define GC5035_REG_EXPOSURE_L				CCI_REG8(0x04)
++#define GC5035_EXPOSURE_H_MASK				0x3f
++#define GC5035_EXPOSURE_MIN				4
++#define GC5035_EXPOSURE_STEP				1
++
++/* Analog gain control */
++#define GC5035_REG_ANALOG_GAIN				CCI_REG8(0xb6)
++#define GC5035_ANALOG_GAIN_MIN				256
++#define GC5035_ANALOG_GAIN_MAX				(16 * GC5035_ANALOG_GAIN_MIN)
++#define GC5035_ANALOG_GAIN_STEP				1
++#define GC5035_ANALOG_GAIN_DEFAULT			GC5035_ANALOG_GAIN_MIN
++
++/* Digital gain control */
++#define GC5035_REG_DIGI_GAIN_H				CCI_REG8(0xb1)
++#define GC5035_REG_DIGI_GAIN_L				CCI_REG8(0xb2)
++#define GC5035_DGAIN_L_SHIFT				2
++#define GC5035_DIGI_GAIN_MIN				0
++#define GC5035_DIGI_GAIN_MAX				1023
++#define GC5035_DIGI_GAIN_STEP				1
++#define GC5035_DIGI_GAIN_DEFAULT			GC5035_DIGI_GAIN_MAX
++
++/* Vblank control */
++#define GC5035_REG_VTS_H				CCI_REG8(0x41)
++#define GC5035_REG_VTS_L				CCI_REG8(0x42)
++#define GC5035_VTS_H_MASK				0x3f
++#define GC5035_VTS_MAX					16383
++#define GC5035_EXPOSURE_MARGIN				16
++
++#define GC5035_REG_CTRL_MODE				CCI_REG8(0x3e)
++#define GC5035_MODE_SW_STANDBY				0x01
++#define GC5035_MODE_STREAMING				0x91
++
++/* Page 1 registers */
++
++/* Test pattern control */
++#define GC5035_REG_TEST_PATTERN				CCI_REG8(0x8c)
++#define GC5035_TEST_PATTERN_ENABLE			0x11
++#define GC5035_TEST_PATTERN_DISABLE			0x10
++
++/* Page 2 registers */
++
++/* OTP access registers */
++#define GC5035_REG_OTP_MODE				CCI_REG8(0xf3)
++#define GC5035_OTP_PRE_READ				0x20
++#define GC5035_OTP_READ_MODE				0x12
++#define GC5035_OTP_READ_DONE				0x00
++#define GC5035_REG_OTP_DATA				CCI_REG8(0x6c)
++#define GC5035_REG_OTP_ACCESS_ADDR_H			CCI_REG8(0x69)
++#define GC5035_REG_OTP_ACCESS_ADDR_L			CCI_REG8(0x6a)
++#define GC5035_OTP_ACCESS_ADDR_H_MASK			0x1f
++#define GC5035_OTP_ADDR_MASK				0x1fff
++#define GC5035_OTP_ADDR_SHIFT				3
++#define GC5035_REG_DD_TOTALNUM_H			CCI_REG8(0x01)
++#define GC5035_REG_DD_TOTALNUM_L			CCI_REG8(0x02)
++#define GC5035_DD_TOTALNUM_H_MASK			0x07
++#define GC5035_REG_DD_LOAD_STATUS			CCI_REG8(0x06)
++#define GC5035_OTP_BIT_LOAD				BIT(0)
++
++/* OTP-related definitions */
++
++#define GC5035_OTP_ID_SIZE				9
++#define GC5035_OTP_ID_DATA_OFFSET			0x0020
++#define GC5035_OTP_DATA_LENGTH				1024
++
++/* OTP DPC parameters */
++#define GC5035_OTP_DPC_FLAG_OFFSET			0x0068
++#define GC5035_OTP_DPC_FLAG_MASK			0x03
++#define GC5035_OTP_FLAG_EMPTY				0x00
++#define GC5035_OTP_FLAG_VALID				0x01
++#define GC5035_OTP_DPC_TOTAL_NUMBER_OFFSET		0x0070
++#define GC5035_OTP_DPC_ERROR_NUMBER_OFFSET		0x0078
++
++/* OTP register parameters */
++#define GC5035_OTP_REG_FLAG_OFFSET			0x0880
++#define GC5035_OTP_REG_DATA_OFFSET			0x0888
++#define GC5035_OTP_REG_ADDR_OFFSET			1
++#define GC5035_OTP_REG_VAL_OFFSET			2
++#define GC5035_OTP_PAGE_FLAG_OFFSET			3
++#define GC5035_OTP_PER_PAGE_SIZE			4
++#define GC5035_OTP_REG_PAGE_MASK			0x07
++#define GC5035_OTP_REG_MAX_GROUP			5
++#define GC5035_OTP_REG_BYTE_PER_GROUP			5
++#define GC5035_OTP_REG_PER_GROUP			2
++#define GC5035_OTP_REG_BYTE_PER_REG			2
++#define GC5035_OTP_REG_DATA_SIZE			25
++#define GC5035_OTP_REG_SIZE				10
++
++#define GC5035_DD_DELAY_US				(10 * 1000)
++#define GC5035_DD_TIMEOUT_US				(100 * 1000)
++
++static const char * const gc5035_supplies[] = {
++	/*
++	 * Requested separately due to power sequencing needs:
++	 * "iovdd",	 * Power supply for I/O circuits *
++	 */
++	"dvdd",	/* Digital core power */
++	"avdd",	/* Analog power */
++};
++
++struct gc5035_regval {
++	u8 addr;
++	u8 val;
++};
++
++struct gc5035_reg {
++	u8 page;
++	struct gc5035_regval regval;
++};
++
++struct gc5035_otp_regs {
++	unsigned int num_regs;
++	struct gc5035_reg regs[GC5035_OTP_REG_SIZE];
++};
++
++struct gc5035_dpc {
++	bool valid;
++	unsigned int total_num;
++};
++
++struct gc5035_mode {
++	u32 width;
++	u32 height;
++	u32 max_fps;
++	u32 hts_def;
++	u32 vts_def;
++	u32 exp_def;
++	const struct cci_reg_sequence *reg_list;
++	size_t num_regs;
++};
++
++struct gc5035 {
++	struct regmap *regmap;
++	struct clk *mclk;
++	u32 mclk_rate;
++	struct gpio_desc *reset_gpio;
++	struct gpio_desc *powerdown_gpio;
++	struct regulator *iovdd_supply;
++	struct regulator_bulk_data supplies[ARRAY_SIZE(gc5035_supplies)];
++
++	struct v4l2_subdev sd;
++	struct media_pad pad;
++	struct v4l2_ctrl_handler ctrl_handler;
++	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *hblank;
++	struct v4l2_ctrl *vblank;
++
++	u32 Dgain_ratio;
++	bool otp_read;
++	u8 otp_id[GC5035_OTP_ID_SIZE];
++	struct gc5035_dpc dpc;
++	struct gc5035_otp_regs otp_regs;
++
++	const struct gc5035_mode *cur_mode;
++};
++
++static inline struct gc5035 *to_gc5035(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct gc5035, sd);
++}
++
++static const struct cci_reg_sequence gc5035_otp_init_regs[] = {
++	{CCI_REG8(0xfc), 0x01},
++	{CCI_REG8(0xf4), 0x40},
++	{CCI_REG8(0xf5), 0xe9},
++	{CCI_REG8(0xf6), 0x14},
++	{CCI_REG8(0xf8), 0x49},
++	{CCI_REG8(0xf9), 0x82},
++	{CCI_REG8(0xfa), 0x00},
++	{CCI_REG8(0xfc), 0x81},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x36), 0x01},
++	{CCI_REG8(0xd3), 0x87},
++	{CCI_REG8(0x36), 0x00},
++	{CCI_REG8(0x33), 0x00},
++	{CCI_REG8(0xf7), 0x01},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xee), 0x30},
++	{CCI_REG8(0xfa), 0x10},
++	{CCI_REG8(0xf5), 0xe9},
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x67), 0xc0},
++	{CCI_REG8(0x59), 0x3f},
++	{CCI_REG8(0x55), 0x84},
++	{CCI_REG8(0x65), 0x80},
++	{CCI_REG8(0x66), 0x03},
++	{CCI_REG8(0xfe), 0x00},
++};
++
++static const struct cci_reg_sequence gc5035_otp_exit_regs[] = {
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x67), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfa), 0x00},
++};
++
++static const struct cci_reg_sequence gc5035_dd_auto_load_regs[] = {
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0xbe), 0x00},
++	{CCI_REG8(0xa9), 0x01},
++	{CCI_REG8(0x09), 0x33},
++};
++
++static const struct cci_reg_sequence gc5035_otp_dd_regs[] = {
++	{CCI_REG8(0x03), 0x00},
++	{CCI_REG8(0x04), 0x80},
++	{CCI_REG8(0x95), 0x0a},
++	{CCI_REG8(0x96), 0x30},
++	{CCI_REG8(0x97), 0x0a},
++	{CCI_REG8(0x98), 0x32},
++	{CCI_REG8(0x99), 0x07},
++	{CCI_REG8(0x9a), 0xa9},
++	{CCI_REG8(0xf3), 0x80},
++};
++
++static const struct cci_reg_sequence gc5035_otp_dd_enable_regs[] = {
++	{CCI_REG8(0xbe), 0x01},
++	{CCI_REG8(0x09), 0x00},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x80), 0x02},
++	{CCI_REG8(0xfe), 0x00},
++};
++
++/*
++ * Xclk 24Mhz
++ * Pclk 87.6Mhz
++ * grabwindow_width 2592
++ * grabwindow_height 1944
++ * max_framerate 30fps
++ * mipi_datarate per lane 876Mbps
++ */
++static const struct cci_reg_sequence gc5035_global_regs[] = {
++	/*init*/
++	{CCI_REG8(0xfc), 0x01},
++	{CCI_REG8(0xf4), 0x40},
++	{CCI_REG8(0xf5), 0xe9},
++	{CCI_REG8(0xf6), 0x14},
++	{CCI_REG8(0xf8), 0x49},
++	{CCI_REG8(0xf9), 0x82},
++	{CCI_REG8(0xfa), 0x00},
++	{CCI_REG8(0xfc), 0x81},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x36), 0x01},
++	{CCI_REG8(0xd3), 0x87},
++	{CCI_REG8(0x36), 0x00},
++	{CCI_REG8(0x33), 0x00},
++	{CCI_REG8(0xfe), 0x03},
++	{CCI_REG8(0x01), 0xe7},
++	{CCI_REG8(0xf7), 0x01},
++	{CCI_REG8(0xfc), 0x8f},
++	{CCI_REG8(0xfc), 0x8f},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xee), 0x30},
++	{CCI_REG8(0x87), 0x18},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x8c), 0x90},
++	{CCI_REG8(0xfe), 0x00},
++
++	/* Analog & CISCTL */
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x05), 0x02},
++	{CCI_REG8(0x06), 0xda},
++	{CCI_REG8(0x9d), 0x0c},
++	{CCI_REG8(0x09), 0x00},
++	{CCI_REG8(0x0a), 0x04},
++	{CCI_REG8(0x0b), 0x00},
++	{CCI_REG8(0x0c), 0x03},
++	{CCI_REG8(0x0d), 0x07},
++	{CCI_REG8(0x0e), 0xa8},
++	{CCI_REG8(0x0f), 0x0a},
++	{CCI_REG8(0x10), 0x30},
++	{CCI_REG8(0x11), 0x02},
++	{CCI_REG8(0x17), 0x80},
++	{CCI_REG8(0x19), 0x05},
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x30), 0x03},
++	{CCI_REG8(0x31), 0x03},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xd9), 0xc0},
++	{CCI_REG8(0x1b), 0x20},
++	{CCI_REG8(0x21), 0x48},
++	{CCI_REG8(0x28), 0x22},
++	{CCI_REG8(0x29), 0x58},
++	{CCI_REG8(0x44), 0x20},
++	{CCI_REG8(0x4b), 0x10},
++	{CCI_REG8(0x4e), 0x1a},
++	{CCI_REG8(0x50), 0x11},
++	{CCI_REG8(0x52), 0x33},
++	{CCI_REG8(0x53), 0x44},
++	{CCI_REG8(0x55), 0x10},
++	{CCI_REG8(0x5b), 0x11},
++	{CCI_REG8(0xc5), 0x02},
++	{CCI_REG8(0x8c), 0x1a},
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x33), 0x05},
++	{CCI_REG8(0x32), 0x38},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x91), 0x80},
++	{CCI_REG8(0x92), 0x28},
++	{CCI_REG8(0x93), 0x20},
++	{CCI_REG8(0x95), 0xa0},
++	{CCI_REG8(0x96), 0xe0},
++	{CCI_REG8(0xd5), 0xfc},
++	{CCI_REG8(0x97), 0x28},
++	{CCI_REG8(0x16), 0x0c},
++	{CCI_REG8(0x1a), 0x1a},
++	{CCI_REG8(0x1f), 0x11},
++	{CCI_REG8(0x20), 0x10},
++	{CCI_REG8(0x46), 0x83},
++	{CCI_REG8(0x4a), 0x04},
++	{CCI_REG8(0x54), 0x02},
++	{CCI_REG8(0x62), 0x00},
++	{CCI_REG8(0x72), 0x8f},
++	{CCI_REG8(0x73), 0x89},
++	{CCI_REG8(0x7a), 0x05},
++	{CCI_REG8(0x7d), 0xcc},
++	{CCI_REG8(0x90), 0x00},
++	{CCI_REG8(0xce), 0x18},
++	{CCI_REG8(0xd0), 0xb2},
++	{CCI_REG8(0xd2), 0x40},
++	{CCI_REG8(0xe6), 0xe0},
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x12), 0x01},
++	{CCI_REG8(0x13), 0x01},
++	{CCI_REG8(0x14), 0x01},
++	{CCI_REG8(0x15), 0x02},
++	{CCI_REG8(0x22), 0x7c},
++	{CCI_REG8(0x91), 0x00},
++	{CCI_REG8(0x92), 0x00},
++	{CCI_REG8(0x93), 0x00},
++	{CCI_REG8(0x94), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x88},
++	{CCI_REG8(0xfe), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x88},
++	{CCI_REG8(0xfe), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x8e},
++
++	/* Gain */
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xb0), 0x6e},
++	{CCI_REG8(0xb1), 0x01},
++	{CCI_REG8(0xb2), 0x00},
++	{CCI_REG8(0xb3), 0x00},
++	{CCI_REG8(0xb4), 0x00},
++	{CCI_REG8(0xb6), 0x00},
++
++	/* ISP */
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x53), 0x00},
++	{CCI_REG8(0x89), 0x03},
++	{CCI_REG8(0x60), 0x40},
++
++	/* BLK */
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x42), 0x21},
++	{CCI_REG8(0x49), 0x03},
++	{CCI_REG8(0x4a), 0xff},
++	{CCI_REG8(0x4b), 0xc0},
++	{CCI_REG8(0x55), 0x00},
++
++	/* Anti_blooming */
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x41), 0x28},
++	{CCI_REG8(0x4c), 0x00},
++	{CCI_REG8(0x4d), 0x00},
++	{CCI_REG8(0x4e), 0x3c},
++	{CCI_REG8(0x44), 0x08},
++	{CCI_REG8(0x48), 0x02},
++
++	/* Crop */
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x91), 0x00},
++	{CCI_REG8(0x92), 0x08},
++	{CCI_REG8(0x93), 0x00},
++	{CCI_REG8(0x94), 0x07},
++	{CCI_REG8(0x95), 0x07},
++	{CCI_REG8(0x96), 0x98},
++	{CCI_REG8(0x97), 0x0a},
++	{CCI_REG8(0x98), 0x20},
++	{CCI_REG8(0x99), 0x00},
++
++	/* MIPI */
++	{CCI_REG8(0xfe), 0x03},
++	{CCI_REG8(0x02), 0x57},
++	{CCI_REG8(0x03), 0xb7},
++	{CCI_REG8(0x15), 0x14},
++	{CCI_REG8(0x18), 0x0f},
++	{CCI_REG8(0x21), 0x22},
++	{CCI_REG8(0x22), 0x06},
++	{CCI_REG8(0x23), 0x48},
++	{CCI_REG8(0x24), 0x12},
++	{CCI_REG8(0x25), 0x28},
++	{CCI_REG8(0x26), 0x08},
++	{CCI_REG8(0x29), 0x06},
++	{CCI_REG8(0x2a), 0x58},
++	{CCI_REG8(0x2b), 0x08},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x8c), 0x10},
++
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x3e), 0x01},
++};
++
++/*
++ * Xclk 24Mhz
++ * Pclk 87.6Mhz
++ * grabwindow_width 2592
++ * grabwindow_height 1944
++ * max_framerate 30fps
++ * mipi_datarate per lane 876Mbps
++ */
++static const struct cci_reg_sequence gc5035_2592x1944_regs[] = {
++	/* System */
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x3e), 0x01},
++	{CCI_REG8(0xfc), 0x01},
++	{CCI_REG8(0xf4), 0x40},
++	{CCI_REG8(0xf5), 0xe9},
++	{CCI_REG8(0xf6), 0x14},
++	{CCI_REG8(0xf8), 0x58},
++	{CCI_REG8(0xf9), 0x82},
++	{CCI_REG8(0xfa), 0x00},
++	{CCI_REG8(0xfc), 0x81},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x36), 0x01},
++	{CCI_REG8(0xd3), 0x87},
++	{CCI_REG8(0x36), 0x00},
++	{CCI_REG8(0x33), 0x00},
++	{CCI_REG8(0xfe), 0x03},
++	{CCI_REG8(0x01), 0xe7},
++	{CCI_REG8(0xf7), 0x01},
++	{CCI_REG8(0xfc), 0x8f},
++	{CCI_REG8(0xfc), 0x8f},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xee), 0x30},
++	{CCI_REG8(0x87), 0x18},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x8c), 0x90},
++	{CCI_REG8(0xfe), 0x00},
++	/*Analog & CISCTL*/
++	{CCI_REG8(0x03), 0x03},//0x06
++	{CCI_REG8(0x04), 0xd8},
++	{CCI_REG8(0x41), 0x07},//08
++	{CCI_REG8(0x42), 0xd8},//58
++	{CCI_REG8(0x05), 0x02},
++	{CCI_REG8(0x06), 0xda},
++	{CCI_REG8(0x9d), 0x18},
++	{CCI_REG8(0x09), 0x00},
++	{CCI_REG8(0x0a), 0x04},
++	{CCI_REG8(0x0b), 0x00},
++	{CCI_REG8(0x0c), 0x03},
++	{CCI_REG8(0x0d), 0x07},
++	{CCI_REG8(0x0e), 0xa8},
++	{CCI_REG8(0x0f), 0x0a},
++	{CCI_REG8(0x10), 0x30},
++	{CCI_REG8(0x11), 0x02},
++	{CCI_REG8(0x17), 0x80},
++	{CCI_REG8(0x19), 0x05},
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x30), 0x03},
++	{CCI_REG8(0x31), 0x03},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xd9), 0xc0},
++	{CCI_REG8(0x1b), 0x20},
++	{CCI_REG8(0x21), 0x40},
++	{CCI_REG8(0x28), 0x22},
++	{CCI_REG8(0x29), 0x56},
++	{CCI_REG8(0x44), 0x20},
++	{CCI_REG8(0x4b), 0x10},
++	{CCI_REG8(0x4e), 0x1a},
++	{CCI_REG8(0x50), 0x11},
++	{CCI_REG8(0x52), 0x33},
++	{CCI_REG8(0x53), 0x44},
++	{CCI_REG8(0x55), 0x10},
++	{CCI_REG8(0x5b), 0x11},
++	{CCI_REG8(0xc5), 0x02},
++	{CCI_REG8(0x8c), 0x1a},
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x33), 0x05},
++	{CCI_REG8(0x32), 0x38},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x91), 0x80},
++	{CCI_REG8(0x92), 0x28},
++	{CCI_REG8(0x93), 0x20},
++	{CCI_REG8(0x95), 0xa0},
++	{CCI_REG8(0x96), 0xe0},
++	{CCI_REG8(0xd5), 0xfc},
++	{CCI_REG8(0x97), 0x28},
++	{CCI_REG8(0x16), 0x0c},
++	{CCI_REG8(0x1a), 0x1a},
++	{CCI_REG8(0x1f), 0x11},
++	{CCI_REG8(0x20), 0x10},
++	{CCI_REG8(0x46), 0x83},
++	{CCI_REG8(0x4a), 0x04},
++	{CCI_REG8(0x54), 0x02},
++	{CCI_REG8(0x62), 0x00},
++	{CCI_REG8(0x72), 0x8f},
++	{CCI_REG8(0x73), 0x89},
++	{CCI_REG8(0x7a), 0x05},
++	{CCI_REG8(0x7d), 0xcc},
++	{CCI_REG8(0x90), 0x00},
++	{CCI_REG8(0xce), 0x18},
++	{CCI_REG8(0xd0), 0xb2},
++	{CCI_REG8(0xd2), 0x40},
++	{CCI_REG8(0xe6), 0xe0},
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x12), 0x01},
++	{CCI_REG8(0x13), 0x01},
++	{CCI_REG8(0x14), 0x01},
++	{CCI_REG8(0x15), 0x02},
++	{CCI_REG8(0x22), 0x7c},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x88},
++	{CCI_REG8(0xfe), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x88},
++	{CCI_REG8(0xfe), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x8e},
++	/*GAIN*/
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xb0), 0x6e},
++	{CCI_REG8(0xb1), 0x01},
++	{CCI_REG8(0xb2), 0x00},
++	{CCI_REG8(0xb3), 0x00},
++	{CCI_REG8(0xb4), 0x00},
++	{CCI_REG8(0xb6), 0x00},
++	/*ISP*/
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x53), 0x00},
++	{CCI_REG8(0x89), 0x03},
++	{CCI_REG8(0x60), 0x40},
++	/*BLK*/
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x42), 0x21},
++	{CCI_REG8(0x49), 0x03},
++	{CCI_REG8(0x4a), 0xff},
++	{CCI_REG8(0x4b), 0xc0},
++	{CCI_REG8(0x55), 0x00},
++	/*anti_blooming*/
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x41), 0x28},
++	{CCI_REG8(0x4c), 0x00},
++	{CCI_REG8(0x4d), 0x00},
++	{CCI_REG8(0x4e), 0x3c},
++	{CCI_REG8(0x44), 0x08},
++	{CCI_REG8(0x48), 0x02},
++	/*CROP*/
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x91), 0x00},
++	{CCI_REG8(0x92), 0x08},
++	{CCI_REG8(0x93), 0x00},
++	{CCI_REG8(0x94), 0x07},
++	{CCI_REG8(0x95), 0x07},
++	{CCI_REG8(0x96), 0x98},
++	{CCI_REG8(0x97), 0x0a},
++	{CCI_REG8(0x98), 0x20},
++	{CCI_REG8(0x99), 0x00},
++	/*MIPI*/
++	{CCI_REG8(0xfe), 0x03},
++	{CCI_REG8(0x02), 0x57},
++	{CCI_REG8(0x03), 0xb7},
++	{CCI_REG8(0x15), 0x14},
++	{CCI_REG8(0x18), 0x0f},
++	{CCI_REG8(0x21), 0x22},
++	{CCI_REG8(0x22), 0x06},
++	{CCI_REG8(0x23), 0x48},
++	{CCI_REG8(0x24), 0x12},
++	{CCI_REG8(0x25), 0x28},
++	{CCI_REG8(0x26), 0x08},
++	{CCI_REG8(0x29), 0x06},
++	{CCI_REG8(0x2a), 0x58},
++	{CCI_REG8(0x2b), 0x08},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x8c), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x3e), 0x01},
++};
++
++/*
++ * Xclk 24Mhz
++ * Pclk 87.6Mhz
++ * grabwindow_width 1296
++ * grabwindow_height 972
++ * mipi_datarate per lane 876Mbps
++ */
++static const struct cci_reg_sequence gc5035_1296x972_regs[] = {
++	/*NULL*/
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x3e), 0x01},
++	{CCI_REG8(0xfc), 0x01},
++	{CCI_REG8(0xf4), 0x40},
++	{CCI_REG8(0xf5), 0xe4},
++	{CCI_REG8(0xf6), 0x14},
++	{CCI_REG8(0xf8), 0x49},
++	{CCI_REG8(0xf9), 0x12},
++	{CCI_REG8(0xfa), 0x01},
++	{CCI_REG8(0xfc), 0x81},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x36), 0x01},
++	{CCI_REG8(0xd3), 0x87},
++	{CCI_REG8(0x36), 0x00},
++	{CCI_REG8(0x33), 0x20},
++	{CCI_REG8(0xfe), 0x03},
++	{CCI_REG8(0x01), 0x87},
++	{CCI_REG8(0xf7), 0x11},
++	{CCI_REG8(0xfc), 0x8f},
++	{CCI_REG8(0xfc), 0x8f},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xee), 0x30},
++	{CCI_REG8(0x87), 0x18},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x8c), 0x90},
++	{CCI_REG8(0xfe), 0x00},
++
++	/* Analog & CISCTL */
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x05), 0x02},
++	{CCI_REG8(0x06), 0xda},
++	{CCI_REG8(0x9d), 0x0c},
++	{CCI_REG8(0x09), 0x00},
++	{CCI_REG8(0x0a), 0x04},
++	{CCI_REG8(0x0b), 0x00},
++	{CCI_REG8(0x0c), 0x03},
++	{CCI_REG8(0x0d), 0x07},
++	{CCI_REG8(0x0e), 0xa8},
++	{CCI_REG8(0x0f), 0x0a},
++	{CCI_REG8(0x10), 0x30},
++	{CCI_REG8(0x21), 0x60},
++	{CCI_REG8(0x29), 0x30},
++	{CCI_REG8(0x44), 0x18},
++	{CCI_REG8(0x4e), 0x20},
++	{CCI_REG8(0x8c), 0x20},
++	{CCI_REG8(0x91), 0x15},
++	{CCI_REG8(0x92), 0x3a},
++	{CCI_REG8(0x93), 0x20},
++	{CCI_REG8(0x95), 0x45},
++	{CCI_REG8(0x96), 0x35},
++	{CCI_REG8(0xd5), 0xf0},
++	{CCI_REG8(0x97), 0x20},
++	{CCI_REG8(0x1f), 0x19},
++	{CCI_REG8(0xce), 0x18},
++	{CCI_REG8(0xd0), 0xb3},
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x14), 0x02},
++	{CCI_REG8(0x15), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x88},
++	{CCI_REG8(0xfe), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x88},
++	{CCI_REG8(0xfe), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x8e},
++
++	/* BLK */
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x49), 0x00},
++	{CCI_REG8(0x4a), 0x01},
++	{CCI_REG8(0x4b), 0xf8},
++
++	/* Anti_blooming */
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x4e), 0x06},
++	{CCI_REG8(0x44), 0x02},
++
++	/* Crop */
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x91), 0x00},
++	{CCI_REG8(0x92), 0x04},
++	{CCI_REG8(0x93), 0x00},
++	{CCI_REG8(0x94), 0x03},
++	{CCI_REG8(0x95), 0x03},
++	{CCI_REG8(0x96), 0xcc},
++	{CCI_REG8(0x97), 0x05},
++	{CCI_REG8(0x98), 0x10},
++	{CCI_REG8(0x99), 0x00},
++
++	/* MIPI */
++	{CCI_REG8(0xfe), 0x03},
++	{CCI_REG8(0x02), 0x58},
++	{CCI_REG8(0x22), 0x03},
++	{CCI_REG8(0x26), 0x06},
++	{CCI_REG8(0x29), 0x03},
++	{CCI_REG8(0x2b), 0x06},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x8c), 0x10},
++};
++
++/*
++ * Xclk 24Mhz
++ * Pclk 87.6Mhz
++ * linelength 672{0x2a0)
++ * framelength 2232{0x8b8)
++ * grabwindow_width 1280
++ * grabwindow_height 720
++ * max_framerate 30fps
++ * mipi_datarate per lane 876Mbps
++ */
++static const struct cci_reg_sequence gc5035_1280x720_regs[] = {
++	{CCI_REG8(0xfc), 0x01},
++	{CCI_REG8(0xf4), 0x40},
++	{CCI_REG8(0xf5), 0xe9},
++	{CCI_REG8(0xf6), 0x14},
++	{CCI_REG8(0xf8), 0x49},
++	{CCI_REG8(0xf9), 0x82},
++	{CCI_REG8(0xfa), 0x00},
++	{CCI_REG8(0xfc), 0x81},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x36), 0x01},
++	{CCI_REG8(0xd3), 0x87},
++	{CCI_REG8(0x36), 0x00},
++	{CCI_REG8(0x33), 0x20},
++	{CCI_REG8(0xfe), 0x03},
++	{CCI_REG8(0x01), 0x87},
++	{CCI_REG8(0xf7), 0x11},
++	{CCI_REG8(0xfc), 0x8f},
++	{CCI_REG8(0xfc), 0x8f},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xee), 0x30},
++	{CCI_REG8(0x87), 0x18},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x8c), 0x90},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0x05), 0x03},
++	{CCI_REG8(0x06), 0xb4},
++	{CCI_REG8(0x9d), 0x20},
++	{CCI_REG8(0x09), 0x00},
++	{CCI_REG8(0x0a), 0xf4},
++	{CCI_REG8(0x0b), 0x00},
++	{CCI_REG8(0x0c), 0x03},
++	{CCI_REG8(0x0d), 0x05},
++	{CCI_REG8(0x0e), 0xc8},
++	{CCI_REG8(0x0f), 0x0a},
++	{CCI_REG8(0x10), 0x30},
++	{CCI_REG8(0xd9), 0xf8},
++	{CCI_REG8(0x21), 0xe0},
++	{CCI_REG8(0x29), 0x40},
++	{CCI_REG8(0x44), 0x30},
++	{CCI_REG8(0x4e), 0x20},
++	{CCI_REG8(0x8c), 0x20},
++	{CCI_REG8(0x91), 0x15},
++	{CCI_REG8(0x92), 0x3a},
++	{CCI_REG8(0x93), 0x20},
++	{CCI_REG8(0x95), 0x45},
++	{CCI_REG8(0x96), 0x35},
++	{CCI_REG8(0xd5), 0xf0},
++	{CCI_REG8(0x97), 0x20},
++	{CCI_REG8(0x1f), 0x19},
++	{CCI_REG8(0xce), 0x18},
++	{CCI_REG8(0xd0), 0xb3},
++	{CCI_REG8(0xfe), 0x02},
++	{CCI_REG8(0x14), 0x02},
++	{CCI_REG8(0x15), 0x00},
++	{CCI_REG8(0x91), 0x00},
++	{CCI_REG8(0x92), 0xf0},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x88},
++	{CCI_REG8(0xfe), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x88},
++	{CCI_REG8(0xfe), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++	{CCI_REG8(0xfc), 0x8e},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x49), 0x00},
++	{CCI_REG8(0x4a), 0x01},
++	{CCI_REG8(0x4b), 0xf8},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x4e), 0x06},
++	{CCI_REG8(0x44), 0x02},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x91), 0x00},
++	{CCI_REG8(0x92), 0x0a},
++	{CCI_REG8(0x93), 0x00},
++	{CCI_REG8(0x94), 0x0b},
++	{CCI_REG8(0x95), 0x02},
++	{CCI_REG8(0x96), 0xd0},
++	{CCI_REG8(0x97), 0x05},
++	{CCI_REG8(0x98), 0x00},
++	{CCI_REG8(0x99), 0x00},
++	{CCI_REG8(0xfe), 0x03},
++	{CCI_REG8(0x02), 0x58},
++	{CCI_REG8(0x22), 0x03},
++	{CCI_REG8(0x26), 0x06},
++	{CCI_REG8(0x29), 0x03},
++	{CCI_REG8(0x2b), 0x06},
++	{CCI_REG8(0xfe), 0x01},
++	{CCI_REG8(0x8c), 0x10},
++	{CCI_REG8(0xfe), 0x00},
++};
++
++static const struct gc5035_mode gc5035_modes[] = {
++	{
++		.width = 2592,
++		.height = 1944,
++		.max_fps = 30,
++		.exp_def = 0x258,
++		.hts_def = 2920,
++		.vts_def = 2008,
++		.reg_list = gc5035_2592x1944_regs,
++		.num_regs = ARRAY_SIZE(gc5035_2592x1944_regs),
++	},
++	{
++		.width = 1296,
++		.height = 972,
++		.max_fps = 30,
++		.exp_def = 0x258,
++		.hts_def = 1460,
++		.vts_def = 2008,
++		.reg_list = gc5035_1296x972_regs,
++		.num_regs = ARRAY_SIZE(gc5035_1296x972_regs),
++	},
++	{
++		.width = 1280,
++		.height = 720,
++		.max_fps = 60,
++		.exp_def = 0x258,
++		.hts_def = 1896,
++		.vts_def = 1536,
++		.reg_list = gc5035_1280x720_regs,
++		.num_regs = ARRAY_SIZE(gc5035_1280x720_regs),
++	},
++};
++
++static const char * const gc5035_test_pattern_menu[] = {
++	"Disabled",
++	"Color Bar",
++};
++
++static const s64 gc5035_link_freqs[] = {
++	GC5035_LINK_FREQ,
++};
++
++static int gc5035_otp_read_data(struct gc5035 *gc5035, u16 bit_addr, u8 *data,
++				size_t length)
++{
++	u64 val;
++	size_t i;
++	int ret = 0;
++
++	if (WARN_ON(bit_addr % 8))
++		return -EINVAL;
++
++	if (WARN_ON(bit_addr / 8 + length > GC5035_OTP_DATA_LENGTH))
++		return -EINVAL;
++
++	cci_write(gc5035->regmap, GC5035_PAGE_REG, 2, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_OTP_ACCESS_ADDR_H,
++		  (bit_addr >> 8) & GC5035_OTP_ACCESS_ADDR_H_MASK, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_OTP_ACCESS_ADDR_L,
++		  bit_addr & 0xff, &ret);
++	if (ret)
++		return ret;
++
++	cci_write(gc5035->regmap, GC5035_REG_OTP_MODE,
++		  GC5035_OTP_PRE_READ, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_OTP_MODE,
++		  GC5035_OTP_READ_MODE, &ret);
++	if (ret)
++		goto out_read_done;
++
++	for (i = 0; i < length; i++) {
++		ret = cci_read(gc5035->regmap, GC5035_REG_OTP_DATA, &val, NULL);
++		if (ret)
++			goto out_read_done;
++		data[i] = val;
++	}
++
++out_read_done:
++	cci_write(gc5035->regmap, GC5035_REG_OTP_MODE,
++		  GC5035_OTP_READ_DONE, NULL);
++
++	return ret;
++}
++
++static int gc5035_read_otp_regs(struct gc5035 *gc5035)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	struct gc5035_otp_regs *otp_regs = &gc5035->otp_regs;
++	u8 regs[GC5035_OTP_REG_DATA_SIZE] = {0};
++	unsigned int i, j;
++	u8 flag;
++	int ret;
++
++	ret = gc5035_otp_read_data(gc5035, GC5035_OTP_REG_FLAG_OFFSET,
++				   &flag, 1);
++	if (ret) {
++		dev_err(&client->dev, "failed to read otp reg flag\n");
++		return ret;
++	}
++
++	dev_dbg(&client->dev, "register update flag = 0x%x\n", flag);
++
++	gc5035->otp_regs.num_regs = 0;
++	if (flag != GC5035_OTP_FLAG_VALID)
++		return 0;
++
++	ret = gc5035_otp_read_data(gc5035, GC5035_OTP_REG_DATA_OFFSET,
++				   regs, sizeof(regs));
++	if (ret) {
++		dev_err(&client->dev, "failed to read otp reg data\n");
++		return ret;
++	}
++
++	for (i = 0; i < GC5035_OTP_REG_MAX_GROUP; i++) {
++		unsigned int base_group = i * GC5035_OTP_REG_BYTE_PER_GROUP;
++
++		for (j = 0; j < GC5035_OTP_REG_PER_GROUP; j++) {
++			struct gc5035_reg *reg;
++
++			if (!(regs[base_group] &
++			      BIT((GC5035_OTP_PER_PAGE_SIZE * j +
++				  GC5035_OTP_PAGE_FLAG_OFFSET))))
++				continue;
++
++			reg = &otp_regs->regs[otp_regs->num_regs++];
++			reg->page = (regs[base_group] >>
++					(GC5035_OTP_PER_PAGE_SIZE * j)) &
++					GC5035_OTP_REG_PAGE_MASK;
++			reg->regval.addr = regs[base_group + j *
++					GC5035_OTP_REG_BYTE_PER_REG +
++					GC5035_OTP_REG_ADDR_OFFSET];
++			reg->regval.val = regs[base_group + j *
++					GC5035_OTP_REG_BYTE_PER_REG +
++					GC5035_OTP_REG_VAL_OFFSET];
++		}
++	}
++
++	return 0;
++}
++
++static int gc5035_read_dpc(struct gc5035 *gc5035)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	struct gc5035_dpc *dpc = &gc5035->dpc;
++	u8 dpc_flag = 0;
++	u8 error_number = 0;
++	u8 total_number = 0;
++	int ret;
++
++	ret = gc5035_otp_read_data(gc5035, GC5035_OTP_DPC_FLAG_OFFSET,
++				   &dpc_flag, 1);
++	if (ret) {
++		dev_err(&client->dev, "failed to read dpc flag\n");
++		return ret;
++	}
++
++	dev_dbg(&client->dev, "dpc flag = 0x%x\n", dpc_flag);
++
++	dpc->valid = false;
++
++	switch (dpc_flag & GC5035_OTP_DPC_FLAG_MASK) {
++	case GC5035_OTP_FLAG_EMPTY:
++		dev_dbg(&client->dev, "dpc info is empty!!\n");
++		break;
++
++	case GC5035_OTP_FLAG_VALID:
++		dev_dbg(&client->dev, "dpc info is valid!\n");
++		ret = gc5035_otp_read_data(gc5035,
++					   GC5035_OTP_DPC_TOTAL_NUMBER_OFFSET,
++					   &total_number, 1);
++		if (ret) {
++			dev_err(&client->dev, "failed to read dpc total number\n");
++			return ret;
++		}
++
++		ret = gc5035_otp_read_data(gc5035,
++					   GC5035_OTP_DPC_ERROR_NUMBER_OFFSET,
++					   &error_number, 1);
++		if (ret) {
++			dev_err(&client->dev, "failed to read dpc error number\n");
++			return ret;
++		}
++
++		dpc->total_num = total_number + error_number;
++		dpc->valid = true;
++		dev_dbg(&client->dev, "total_num = %d\n", dpc->total_num);
++		break;
++
++	default:
++		break;
++	}
++
++	return ret;
++}
++
++static int gc5035_otp_read_sensor_info(struct gc5035 *gc5035)
++{
++	int ret;
++
++	ret = gc5035_read_dpc(gc5035);
++	if (ret)
++		return ret;
++
++	return gc5035_read_otp_regs(gc5035);
++}
++
++static int gc5035_check_dd_load_status(struct gc5035 *gc5035)
++{
++	u64 status;
++	int ret;
++
++	ret = cci_read(gc5035->regmap, GC5035_REG_DD_LOAD_STATUS,
++		       &status, NULL);
++	if (ret)
++		return ret;
++
++	if (status & GC5035_OTP_BIT_LOAD)
++		return status;
++	else
++		return 0;
++}
++
++static int gc5035_otp_update_dd(struct gc5035 *gc5035)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	struct gc5035_dpc *dpc = &gc5035->dpc;
++	int val, ret;
++
++	if (!dpc->valid) {
++		dev_dbg(&client->dev, "DPC table invalid, not updating DD.\n");
++		return 0;
++	}
++
++	dev_dbg(&client->dev, "DD auto load start\n");
++
++	ret = cci_multi_reg_write(gc5035->regmap, gc5035_dd_auto_load_regs,
++				  ARRAY_SIZE(gc5035_dd_auto_load_regs), NULL);
++	if (ret) {
++		dev_err(&client->dev, "failed to write dd auto load reg\n");
++		return ret;
++	}
++
++	cci_write(gc5035->regmap, GC5035_REG_DD_TOTALNUM_H,
++		  (dpc->total_num >> 8) & GC5035_DD_TOTALNUM_H_MASK, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_DD_TOTALNUM_L,
++		  dpc->total_num & 0xff, &ret);
++	if (ret)
++		return ret;
++
++	ret = cci_multi_reg_write(gc5035->regmap, gc5035_otp_dd_regs,
++				  ARRAY_SIZE(gc5035_otp_dd_regs), NULL);
++	if (ret)
++		return ret;
++
++	/* Wait for DD to finish loading automatically */
++	ret = readx_poll_timeout(gc5035_check_dd_load_status, gc5035,
++				val, val <= 0, GC5035_DD_DELAY_US,
++				GC5035_DD_TIMEOUT_US);
++	if (ret < 0) {
++		dev_err(&client->dev, "DD load timeout\n");
++		return -EFAULT;
++	}
++	if (val < 0) {
++		dev_err(&client->dev, "DD load failure\n");
++		return val;
++	}
++
++	ret = cci_multi_reg_write(gc5035->regmap, gc5035_otp_dd_enable_regs,
++				  ARRAY_SIZE(gc5035_otp_dd_enable_regs), NULL);
++	if (ret)
++		return ret;
++
++	return 0;
++}
++
++static int gc5035_otp_update_regs(struct gc5035 *gc5035)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	struct gc5035_otp_regs *otp_regs = &gc5035->otp_regs;
++	unsigned int i;
++	int ret = 0;
++
++	dev_dbg(&client->dev, "reg count = %d\n", otp_regs->num_regs);
++
++	for (i = 0; i < otp_regs->num_regs; i++) {
++		cci_write(gc5035->regmap, GC5035_PAGE_REG,
++			  otp_regs->regs[i].page, &ret);
++		cci_write(gc5035->regmap,
++			  CCI_REG8(otp_regs->regs[i].regval.addr),
++			  otp_regs->regs[i].regval.val, &ret);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int gc5035_otp_update(struct gc5035 *gc5035)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	int ret;
++
++	ret = gc5035_otp_update_dd(gc5035);
++	if (ret) {
++		dev_err(&client->dev, "failed to update otp dd\n");
++		return ret;
++	}
++
++	ret = gc5035_otp_update_regs(gc5035);
++	if (ret) {
++		dev_err(&client->dev, "failed to update otp regs\n");
++		return ret;
++	}
++
++	return ret;
++}
++
++static int gc5035_otp_restore(struct gc5035 *gc5035)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	u8 otp_id[GC5035_OTP_ID_SIZE];
++	int ret;
++
++	ret = cci_multi_reg_write(gc5035->regmap, gc5035_otp_init_regs,
++				  ARRAY_SIZE(gc5035_otp_init_regs), NULL);
++	if (ret) {
++		dev_err(&client->dev, "failed to write otp init reg\n");
++		return ret;
++	}
++
++	ret = gc5035_otp_read_data(gc5035, GC5035_OTP_ID_DATA_OFFSET,
++				   &otp_id[0], GC5035_OTP_ID_SIZE);
++	if (ret) {
++		dev_err(&client->dev, "failed to read otp id\n");
++		goto out_otp_exit;
++	}
++
++	if (!gc5035->otp_read || memcmp(gc5035->otp_id, otp_id, sizeof(otp_id))) {
++		dev_dbg(&client->dev, "reading OTP configuration\n");
++
++		memset(&gc5035->otp_regs, 0, sizeof(gc5035->otp_regs));
++		memset(&gc5035->dpc, 0, sizeof(gc5035->dpc));
++
++		memcpy(gc5035->otp_id, otp_id, sizeof(gc5035->otp_id));
++
++		ret = gc5035_otp_read_sensor_info(gc5035);
++		if (ret < 0) {
++			dev_err(&client->dev, "failed to read otp info\n");
++			goto out_otp_exit;
++		}
++
++		gc5035->otp_read = true;
++	}
++
++	ret = gc5035_otp_update(gc5035);
++	if (ret < 0)
++		return ret;
++
++out_otp_exit:
++	ret = cci_multi_reg_write(gc5035->regmap, gc5035_otp_exit_regs,
++				  ARRAY_SIZE(gc5035_otp_exit_regs), NULL);
++	if (ret) {
++		dev_err(&client->dev, "failed to write otp exit reg\n");
++		return ret;
++	}
++
++	return ret;
++}
++
++static int gc5035_set_fmt(struct v4l2_subdev *sd,
++			  const struct v4l2_subdev_client_info *ci,
++			  struct v4l2_subdev_state *sd_state,
++			  struct v4l2_subdev_format *fmt)
++{
++	struct gc5035 *gc5035 = to_gc5035(sd);
++	const struct gc5035_mode *mode;
++	s64 h_blank, vblank_def;
++
++	mode = v4l2_find_nearest_size(gc5035_modes,
++				      ARRAY_SIZE(gc5035_modes), width,
++				      height, fmt->format.width,
++				      fmt->format.height);
++
++	fmt->format.width = mode->width;
++	fmt->format.height = mode->height;
++	fmt->format.field = V4L2_FIELD_NONE;
++	fmt->format.code = MEDIA_BUS_FMT_SRGGB10_1X10;
++
++	*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
++
++	if (fmt->which == V4L2_SUBDEV_FORMAT_ACTIVE) {
++		gc5035->cur_mode = mode;
++		h_blank = mode->hts_def - mode->width;
++		__v4l2_ctrl_modify_range(gc5035->hblank, h_blank,
++					 h_blank, 1, h_blank);
++		vblank_def = round_up(mode->vts_def, 4) - mode->height;
++		__v4l2_ctrl_modify_range(gc5035->vblank, vblank_def,
++					 GC5035_VTS_MAX - mode->height,
++					 1, vblank_def);
++	}
++
++	return 0;
++}
++
++static int gc5035_get_fmt(struct v4l2_subdev *sd,
++			  struct v4l2_subdev_state *sd_state,
++			  struct v4l2_subdev_format *fmt)
++{
++	struct gc5035 *gc5035 = to_gc5035(sd);
++	const struct gc5035_mode *mode = gc5035->cur_mode;
++
++	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
++		fmt->format = *v4l2_subdev_state_get_format(sd_state, fmt->pad);
++		mode = v4l2_find_nearest_size(gc5035_modes,
++					      ARRAY_SIZE(gc5035_modes), width,
++					      height, fmt->format.width,
++					      fmt->format.height);
++	} else {
++		fmt->format.width = mode->width;
++		fmt->format.height = mode->height;
++		fmt->format.field = V4L2_FIELD_NONE;
++	}
++
++	fmt->format.code = MEDIA_BUS_FMT_SRGGB10_1X10;
++
++	return 0;
++}
++
++static int gc5035_enum_mbus_code(struct v4l2_subdev *sd,
++			         struct v4l2_subdev_state *sd_state,
++				 struct v4l2_subdev_mbus_code_enum *code)
++{
++	if (code->index)
++		return -EINVAL;
++
++	code->code = MEDIA_BUS_FMT_SRGGB10_1X10;
++
++	return 0;
++}
++
++static int gc5035_enum_frame_sizes(struct v4l2_subdev *sd,
++			           struct v4l2_subdev_state *sd_state,
++				   struct v4l2_subdev_frame_size_enum *fse)
++{
++	if (fse->code != MEDIA_BUS_FMT_SRGGB10_1X10)
++		return -EINVAL;
++
++	if (fse->index >= ARRAY_SIZE(gc5035_modes))
++		return -EINVAL;
++
++	fse->min_width  = gc5035_modes[fse->index].width;
++	fse->max_width  = gc5035_modes[fse->index].width;
++	fse->max_height = gc5035_modes[fse->index].height;
++	fse->min_height = gc5035_modes[fse->index].height;
++
++	return 0;
++}
++
++static int gc5035_enable_streams(struct v4l2_subdev *sd,
++				 struct v4l2_subdev_state *state, u32 pad,
++				 u64 streams_mask)
++{
++	struct gc5035 *gc5035 = to_gc5035(sd);
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	int ret;
++
++	ret = pm_runtime_resume_and_get(&client->dev);
++	if (ret < 0)
++		return ret;
++
++	if (!ret)
++		ret = cci_multi_reg_write(gc5035->regmap, gc5035_global_regs,
++				  ARRAY_SIZE(gc5035_global_regs), NULL);
++
++	if (!ret)
++		ret = gc5035_otp_restore(gc5035);
++
++	if (!ret)
++		ret = cci_multi_reg_write(gc5035->regmap, gc5035->cur_mode->reg_list,
++				  gc5035->cur_mode->num_regs, NULL);
++
++	/* In case these controls are set before streaming */
++	if (!ret)
++		ret = __v4l2_ctrl_handler_setup(&gc5035->ctrl_handler);
++
++	cci_write(gc5035->regmap, GC5035_PAGE_REG, 0, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_CTRL_MODE,
++		  GC5035_MODE_STREAMING, &ret);
++
++	if (ret) {
++		pm_runtime_put_autosuspend(&client->dev);
++		return ret;
++	}
++
++	return 0;
++}
++
++static int gc5035_disable_streams(struct v4l2_subdev *sd,
++				  struct v4l2_subdev_state *state, u32 pad,
++				  u64 streams_mask)
++{
++	struct gc5035 *gc5035 = to_gc5035(sd);
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++
++	cci_write(gc5035->regmap, GC5035_PAGE_REG, 0, NULL);
++	cci_write(gc5035->regmap, GC5035_REG_CTRL_MODE,
++		  GC5035_MODE_SW_STANDBY, NULL);
++	pm_runtime_put_autosuspend(&client->dev);
++
++	return 0;
++}
++
++static int gc5035_entity_init_cfg(struct v4l2_subdev *subdev,
++			        struct v4l2_subdev_state *sd_state)
++{
++	struct v4l2_subdev_format fmt = {
++		.which = V4L2_SUBDEV_FORMAT_TRY,
++		.format = {
++			.width = 2592,
++			.height = 1944,
++		}
++	};
++
++	gc5035_set_fmt(subdev, NULL, sd_state, &fmt);
++
++	return 0;
++}
++
++static int gc5035_set_exposure(struct gc5035 *gc5035, u32 val)
++{
++	u32 caltime = 0;
++	int ret = 0;
++
++	caltime = val / 2;
++	caltime = caltime * 2;
++	gc5035->Dgain_ratio = 256 * val / caltime;
++
++	cci_write(gc5035->regmap, GC5035_PAGE_REG, 0, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_EXPOSURE_H,
++		  (val >> 8) & GC5035_EXPOSURE_H_MASK, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_EXPOSURE_L, val & 0xff, &ret);
++	return ret;
++}
++
++static u32 GC5035_AGC_Param[17][2] = {
++		{  256,  0 },
++		{  302,  1 },
++		{  358,  2 },
++		{  425,  3 },
++		{  502,  8 },
++		{  599,  9 },
++		{  717, 10 },
++		{  845, 11 },
++		{  998, 12 },
++		{ 1203, 13 },
++		{ 1434, 14 },
++		{ 1710, 15 },
++		{ 1997, 16 },
++		{ 2355, 17 },
++		{ 2816, 18 },
++		{ 3318, 19 },
++		{ 3994, 20 },
++};
++
++static int gc5035_set_analogue_gain(struct gc5035 *gc5035, u32 a_gain)
++{
++	int ret = 0, i = 0;
++	u32 temp_gain = 0;
++
++	if (a_gain < 0x100)
++		a_gain = 0x100;
++	else if (a_gain > GC5035_ANALOG_GAIN_MAX)
++		a_gain = GC5035_ANALOG_GAIN_MAX;
++	for (i = 16; i >= 0; i--) {
++		if (a_gain >= GC5035_AGC_Param[i][0])
++			break;
++	}
++
++	cci_write(gc5035->regmap, GC5035_PAGE_REG, 0, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_ANALOG_GAIN,
++		  GC5035_AGC_Param[i][1], &ret);
++	temp_gain = a_gain;
++	temp_gain = temp_gain * gc5035->Dgain_ratio / GC5035_AGC_Param[i][0];
++
++	cci_write(gc5035->regmap, GC5035_REG_DIGI_GAIN_H,
++		  (temp_gain >> 8) & 0x0f, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_DIGI_GAIN_L,
++		  temp_gain & 0xfc, &ret);
++	return ret;
++}
++
++static int gc5035_set_vblank(struct gc5035 *gc5035, u32 val)
++{
++	int frame_length = 0;
++	int ret = 0;
++
++	frame_length = val + gc5035->cur_mode->height;
++
++	cci_write(gc5035->regmap, GC5035_PAGE_REG, 0, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_VTS_H,
++		  (frame_length >> 8) & GC5035_VTS_H_MASK, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_VTS_L, frame_length & 0xff, &ret);
++	return ret;
++}
++
++static int gc5035_enable_test_pattern(struct gc5035 *gc5035, u32 pattern)
++{
++	int ret = 0;
++
++	if (pattern)
++		pattern = GC5035_TEST_PATTERN_ENABLE;
++	else
++		pattern = GC5035_TEST_PATTERN_DISABLE;
++
++	cci_write(gc5035->regmap, GC5035_PAGE_REG, 1, &ret);
++	cci_write(gc5035->regmap, GC5035_REG_TEST_PATTERN, pattern, &ret);
++	cci_write(gc5035->regmap, GC5035_PAGE_REG, 0, &ret);
++	return ret;
++}
++
++static int gc5035_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct gc5035 *gc5035 =
++			container_of(ctrl->handler, struct gc5035, ctrl_handler);
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	struct v4l2_subdev_state *state;
++	struct v4l2_mbus_framefmt *format;
++	int ret = 0;
++
++	state = v4l2_subdev_get_locked_active_state(&gc5035->sd);
++	format = v4l2_subdev_state_get_format(state, 0);
++
++	if (ctrl->id == V4L2_CID_VBLANK) {
++		int exposure_max;
++		/* Update max exposure while meeting expected vblanking */
++		exposure_max = gc5035->cur_mode->height + ctrl->val
++			- GC5035_EXPOSURE_MARGIN;
++		ret = __v4l2_ctrl_modify_range(gc5035->exposure,
++					 gc5035->exposure->minimum, exposure_max,
++					 gc5035->exposure->step,
++					 gc5035->exposure->default_value);
++		if (ret)
++			return ret;
++	}
++
++	if (!pm_runtime_get_if_in_use(&client->dev))
++		return 0;
++
++	switch (ctrl->id) {
++	case V4L2_CID_EXPOSURE:
++		ret = gc5035_set_exposure(gc5035, ctrl->val);
++		break;
++	case V4L2_CID_ANALOGUE_GAIN:
++		ret = gc5035_set_analogue_gain(gc5035, ctrl->val);
++		break;
++	case V4L2_CID_DIGITAL_GAIN:
++		break;
++	case V4L2_CID_VBLANK:
++		ret = gc5035_set_vblank(gc5035, ctrl->val);
++		break;
++	case V4L2_CID_TEST_PATTERN:
++		ret = gc5035_enable_test_pattern(gc5035, ctrl->val);
++		break;
++	default:
++		ret = -EINVAL;
++		break;
++	};
++
++	pm_runtime_put_autosuspend(&client->dev);
++	if (ret)
++		return ret;
++
++	return 0;
++}
++
++static const struct v4l2_subdev_video_ops gc5035_video_ops = {
++	.s_stream = v4l2_subdev_s_stream_helper,
++};
++
++static const struct v4l2_subdev_pad_ops gc5035_pad_ops = {
++	.enum_mbus_code = gc5035_enum_mbus_code,
++	.enum_frame_size = gc5035_enum_frame_sizes,
++	.get_fmt = gc5035_get_fmt,
++	.set_fmt = gc5035_set_fmt,
++	.enable_streams = gc5035_enable_streams,
++	.disable_streams = gc5035_disable_streams,
++};
++
++static const struct v4l2_subdev_ops gc5035_subdev_ops = {
++	.video	= &gc5035_video_ops,
++	.pad	= &gc5035_pad_ops,
++};
++
++static const struct media_entity_operations gc5035_subdev_entity_ops = {
++	.link_validate = v4l2_subdev_link_validate,
++};
++
++
++static const struct v4l2_subdev_internal_ops gc5035_internal_ops = {
++	.init_state = gc5035_entity_init_cfg,
++};
++
++static const struct v4l2_ctrl_ops gc5035_ctrl_ops = {
++	.s_ctrl = gc5035_set_ctrl,
++};
++
++static int gc5035_init_controls(struct gc5035 *gc5035)
++{
++	const struct gc5035_mode *mode;
++	struct v4l2_ctrl_handler *ctrl_handler;
++	struct v4l2_ctrl *link_freq;
++	struct v4l2_fwnode_device_properties props;
++	u64 exposure_max;
++	u32 h_blank, vblank_def;
++	int ret;
++
++	ctrl_handler = &gc5035->ctrl_handler;
++	mode = gc5035->cur_mode;
++	ret = v4l2_ctrl_handler_init(ctrl_handler, 10);
++	if (ret)
++		return ret;
++
++	v4l2_ctrl_new_std(ctrl_handler, &gc5035_ctrl_ops, V4L2_CID_PIXEL_RATE,
++		0, GC5035_PIXEL_RATE, 1, GC5035_PIXEL_RATE);
++
++	link_freq = v4l2_ctrl_new_int_menu(ctrl_handler, NULL, V4L2_CID_LINK_FREQ,
++				      0, 0, gc5035_link_freqs);
++
++	h_blank = mode->hts_def - mode->width;
++	gc5035->hblank = v4l2_ctrl_new_std(ctrl_handler, NULL, V4L2_CID_HBLANK,
++					   h_blank, h_blank, 1, h_blank);
++
++	vblank_def = round_up(mode->vts_def, 4) - mode->height;
++	gc5035->vblank = v4l2_ctrl_new_std(ctrl_handler, &gc5035_ctrl_ops,
++					   V4L2_CID_VBLANK, vblank_def,
++					   GC5035_VTS_MAX - mode->height,
++					   4, vblank_def);
++
++	exposure_max = mode->vts_def - GC5035_EXPOSURE_MARGIN;
++	gc5035->exposure = v4l2_ctrl_new_std(ctrl_handler, &gc5035_ctrl_ops,
++					     V4L2_CID_EXPOSURE,
++					     GC5035_EXPOSURE_MIN, exposure_max,
++					     GC5035_EXPOSURE_STEP,
++					     mode->exp_def);
++
++	v4l2_ctrl_new_std(ctrl_handler, &gc5035_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
++			  GC5035_ANALOG_GAIN_MIN, GC5035_ANALOG_GAIN_MAX,
++			  GC5035_ANALOG_GAIN_STEP, GC5035_ANALOG_GAIN_DEFAULT);
++
++	v4l2_ctrl_new_std(ctrl_handler, &gc5035_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
++                          GC5035_DIGI_GAIN_MIN, GC5035_DIGI_GAIN_MAX,
++                          GC5035_DIGI_GAIN_STEP, GC5035_DIGI_GAIN_DEFAULT);
++
++	v4l2_ctrl_new_std_menu_items(ctrl_handler, &gc5035_ctrl_ops,
++				     V4L2_CID_TEST_PATTERN,
++				     ARRAY_SIZE(gc5035_test_pattern_menu) - 1,
++				     0, 0, gc5035_test_pattern_menu);
++
++	gc5035->hblank->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++	link_freq->flags |= V4L2_CTRL_FLAG_READ_ONLY;
++
++	ret = v4l2_fwnode_device_parse(gc5035->sd.dev, &props);
++	if (ret)
++		goto err_handler_free;
++
++	ret = v4l2_ctrl_new_fwnode_properties(ctrl_handler, &gc5035_ctrl_ops, &props);
++	if (ret)
++		goto err_handler_free;
++
++	if (ctrl_handler->error) {
++		ret = ctrl_handler->error;
++		goto err_handler_free;
++	}
++
++	gc5035->sd.ctrl_handler = ctrl_handler;
++
++	return 0;
++
++err_handler_free:
++	v4l2_ctrl_handler_free(ctrl_handler);
++	return ret;
++}
++
++static int gc5035_check_sensor_id(struct gc5035 *gc5035)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	u16 id;
++	u64 pid, ver;
++	int ret;
++
++	ret = cci_read(gc5035->regmap, GC5035_REG_CHIP_ID_H, &pid, NULL);
++	if (ret)
++		return ret;
++
++	ret = cci_read(gc5035->regmap, GC5035_REG_CHIP_ID_L, &ver, NULL);
++	if (ret)
++		return ret;
++
++	id = GC5035_ID(pid, ver);
++	if (id != GC5035_CHIP_ID) {
++		dev_err(&client->dev, "Unexpected sensor id(%04x)\n", id);
++		return -EINVAL;
++	}
++
++	dev_dbg(&client->dev, "Detected GC%04x sensor\n", id);
++
++	return 0;
++}
++
++static int gc5035_get_hwcfg(struct gc5035 *gc5035)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++	struct v4l2_fwnode_endpoint bus_cfg = {
++		.bus_type = V4L2_MBUS_CSI2_DPHY
++	};
++	struct fwnode_handle *ep;
++	struct fwnode_handle *fwnode = dev_fwnode(&client->dev);
++	unsigned long link_freq_mask = 0;
++	unsigned int i, j;
++	int ret;
++
++	if (!fwnode)
++		return -ENODEV;
++
++	ep = fwnode_graph_get_next_endpoint(fwnode, NULL);
++	if (!ep)
++		return -ENODEV;
++
++	ret = v4l2_fwnode_endpoint_alloc_parse(ep, &bus_cfg);
++	if (ret)
++		goto out;
++
++	dev_dbg(&client->dev, "num of link freqs: %d", bus_cfg.nr_of_link_frequencies);
++	if (!bus_cfg.nr_of_link_frequencies) {
++		dev_warn(&client->dev, "no link frequencies defined");
++		goto out;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(gc5035_link_freqs); ++i) {
++		for (j = 0; j < bus_cfg.nr_of_link_frequencies; j++) {
++			if (bus_cfg.link_frequencies[j]
++			    == gc5035_link_freqs[i]) {
++				link_freq_mask |= BIT(i);
++				dev_dbg(&client->dev, "Link frequency %lld supported\n",
++					gc5035_link_freqs[i]);
++				break;
++			}
++		}
++	}
++	if (!link_freq_mask) {
++		dev_err(&client->dev, "No supported link frequencies found\n");
++		ret = -EINVAL;
++		goto out;
++	}
++
++out:
++	v4l2_fwnode_endpoint_free(&bus_cfg);
++	fwnode_handle_put(ep);
++	return ret;
++}
++
++static int gc5035_power_on(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct gc5035 *gc5035 = to_gc5035(sd);
++	unsigned long delay;
++	int ret;
++
++	/* IOVDD must be enabled first. */
++	ret = regulator_enable(gc5035->iovdd_supply);
++	if (ret) {
++		dev_err(dev, "Failed to enable iovdd regulator: %d\n", ret);
++		return ret;
++	}
++
++	/* Wait at least 50 us between IOVDD and AVDD/DVDD. */
++	usleep_range(50, 150);
++
++	ret = regulator_bulk_enable(ARRAY_SIZE(gc5035_supplies),
++				    gc5035->supplies);
++	if (ret) {
++		dev_err(dev, "Failed to enable regulators: %d\n", ret);
++		goto disable_iovdd;
++	}
++
++	gpiod_set_value_cansleep(gc5035->reset_gpio, 0);
++	gpiod_set_value_cansleep(gc5035->powerdown_gpio, 0);
++
++	ret = clk_prepare_enable(gc5035->mclk);
++	if (ret < 0) {
++		dev_err(dev, "Failed to enable mclk\n");
++		goto enable_pwdn;
++	}
++
++	/* min. 1200 MCLK cycles required before first I2C transaction. */
++	delay = DIV_ROUND_UP(1200UL * USEC_PER_SEC, gc5035->mclk_rate);
++	usleep_range(delay, delay + 200);
++
++	return 0;
++
++enable_pwdn:
++	gpiod_set_value_cansleep(gc5035->powerdown_gpio, 1);
++	gpiod_set_value_cansleep(gc5035->reset_gpio, 1);
++	regulator_bulk_disable(ARRAY_SIZE(gc5035_supplies), gc5035->supplies);
++disable_iovdd:
++	regulator_disable(gc5035->iovdd_supply);
++
++	return ret;
++}
++
++static int gc5035_power_off(struct device *dev)
++{
++	struct i2c_client *client = to_i2c_client(dev);
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct gc5035 *gc5035 = to_gc5035(sd);
++	unsigned long delay;
++
++	/* min. 2000 MCLK cycles required after streaming stops. */
++	delay = DIV_ROUND_UP(2000UL * USEC_PER_SEC, gc5035->mclk_rate);
++	usleep_range(delay, delay + 200);
++
++	clk_disable_unprepare(gc5035->mclk);
++
++	gpiod_set_value_cansleep(gc5035->powerdown_gpio, 1);
++	gpiod_set_value_cansleep(gc5035->reset_gpio, 1);
++
++	regulator_bulk_disable(ARRAY_SIZE(gc5035_supplies), gc5035->supplies);
++	regulator_disable(gc5035->iovdd_supply);
++
++	return 0;
++}
++
++static int gc5035_get_regulators(struct gc5035 *gc5035)
++{
++	struct i2c_client *client = v4l2_get_subdevdata(&gc5035->sd);
++
++	gc5035->iovdd_supply = devm_regulator_get(&client->dev, "iovdd");
++	if (IS_ERR(gc5035->iovdd_supply))
++		return dev_err_probe(&client->dev, PTR_ERR(gc5035->iovdd_supply),
++				     "Failed to get iovdd regulator\n");
++
++	for (unsigned int i = 0; i < ARRAY_SIZE(gc5035_supplies); i++)
++		gc5035->supplies[i].supply = gc5035_supplies[i];
++
++	return devm_regulator_bulk_get(&client->dev,
++				       ARRAY_SIZE(gc5035_supplies),
++				       gc5035->supplies);
++}
++
++static int gc5035_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct gc5035 *gc5035;
++	int ret;
++
++	gc5035 = devm_kzalloc(dev, sizeof(*gc5035), GFP_KERNEL);
++	if (!gc5035)
++		return -ENOMEM;
++
++	v4l2_i2c_subdev_init(&gc5035->sd, client, &gc5035_subdev_ops);
++	gc5035->sd.internal_ops = &gc5035_internal_ops;
++
++	gc5035->cur_mode = &gc5035_modes[0];
++
++	gc5035->regmap = devm_cci_regmap_init_i2c(client, 8);
++	if (IS_ERR(gc5035->regmap))
++		return dev_err_probe(dev, PTR_ERR(gc5035->regmap),
++				     "Failed to initialize CCI regmap\n");
++
++	ret = gc5035_get_hwcfg(gc5035);
++	if (ret < 0)
++		return dev_err_probe(dev, ret, "Failed to get hardware config\n");
++
++	gc5035->mclk = devm_v4l2_sensor_clk_get(dev, NULL);
++	if (IS_ERR(gc5035->mclk))
++		return dev_err_probe(dev, PTR_ERR(gc5035->mclk),
++				     "failed to get mclk\n");
++
++	gc5035->mclk_rate = clk_get_rate(gc5035->mclk);
++	if (gc5035->mclk_rate != GC5035_MCLK_RATE) {
++		dev_err(dev, "mclk frequency not supported: %d Hz\n",
++			gc5035->mclk_rate);
++		return -EINVAL;
++	}
++
++	gc5035->reset_gpio = devm_gpiod_get_optional(dev, "reset",
++						     GPIOD_OUT_HIGH);
++	if (IS_ERR(gc5035->reset_gpio))
++		return dev_err_probe(dev, PTR_ERR(gc5035->reset_gpio),
++				     "failed to get reset GPIO\n");
++
++	gc5035->powerdown_gpio = devm_gpiod_get_optional(dev, "powerdown",
++						         GPIOD_OUT_HIGH);
++	if (IS_ERR(gc5035->powerdown_gpio))
++        	return dev_err_probe(dev, PTR_ERR(gc5035->powerdown_gpio),
++				     "failed to get powerdown GPIO\n");
++
++	ret = gc5035_get_regulators(gc5035);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to get regulators\n");
++
++	ret = gc5035_power_on(dev);
++	if (ret) {
++		dev_err_probe(dev, ret, "Failed to power on\n");
++		goto error_power_off;
++	}
++
++	/* Enable runtime PM and power on the device */
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++
++	ret = gc5035_check_sensor_id(gc5035);
++	if (ret) {
++		dev_err_probe(dev, ret, "Sensor ID check failed\n");
++		goto error_power_off;
++	}
++
++	ret = gc5035_init_controls(gc5035);
++	if (ret) {
++		dev_err_probe(dev, ret, "Failed to initialize controls\n");
++		goto error_power_off;
++	}
++
++	gc5035->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	gc5035->sd.entity.ops = &gc5035_subdev_entity_ops;
++	gc5035->sd.entity.function = MEDIA_ENT_F_CAM_SENSOR;
++	gc5035->pad.flags = MEDIA_PAD_FL_SOURCE;
++
++	ret = media_entity_pads_init(&gc5035->sd.entity, 1, &gc5035->pad);
++	if (ret < 0) {
++		dev_err_probe(dev, ret, "Failed to initialize pads\n");
++		goto error_handler_free;
++	}
++
++	gc5035->sd.state_lock = gc5035->ctrl_handler.lock;
++	ret = v4l2_subdev_init_finalize(&gc5035->sd);
++	if (ret) {
++		dev_err_probe(dev, ret, "Failed to initialize subdev state\n");
++		goto error_media_entity;
++	}
++
++	ret = v4l2_async_register_subdev_sensor(&gc5035->sd);
++	if (ret < 0) {
++		dev_err_probe(dev, ret, "v4l2 async register subdev failed\n");
++		goto error_subdev_cleanup;
++	}
++
++	pm_runtime_set_autosuspend_delay(dev, 1000);
++	pm_runtime_use_autosuspend(dev);
++	pm_runtime_idle(dev);
++
++	return 0;
++
++error_subdev_cleanup:
++	v4l2_subdev_cleanup(&gc5035->sd);
++error_media_entity:
++	media_entity_cleanup(&gc5035->sd.entity);
++error_handler_free:
++	v4l2_ctrl_handler_free(&gc5035->ctrl_handler);
++error_power_off:
++	pm_runtime_disable(dev);
++	gc5035_power_off(dev);
++	pm_runtime_set_suspended(dev);
++
++	return ret;
++}
++
++static void gc5035_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct gc5035 *gc5035 = to_gc5035(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	v4l2_subdev_cleanup(sd);
++	media_entity_cleanup(&sd->entity);
++
++	v4l2_ctrl_handler_free(&gc5035->ctrl_handler);
++
++	pm_runtime_disable(&client->dev);
++	if (!pm_runtime_status_suspended(&client->dev)) {
++		gc5035_power_off(&client->dev);
++		pm_runtime_set_suspended(&client->dev);
++	}
++}
++
++static const struct dev_pm_ops gc5035_pm_ops = {
++	SET_SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend,
++				pm_runtime_force_resume)
++	SET_RUNTIME_PM_OPS(gc5035_power_off,
++			   gc5035_power_on, NULL)
++};
++
++#ifdef CONFIG_ACPI
++static const struct acpi_device_id gc5035_acpi_ids[] = {
++	{"GCTI5035"},
++	{}
++};
++
++MODULE_DEVICE_TABLE(acpi, gc5035_acpi_ids);
++#endif
++
++static const struct of_device_id gc5035_of_match[] = {
++	{ .compatible = "galaxycore,gc5035" },
++	{},
++};
++MODULE_DEVICE_TABLE(of, gc5035_of_match);
++
++static struct i2c_driver gc5035_i2c_driver = {
++	.driver = {
++		.name = "gc5035",
++		.pm = &gc5035_pm_ops,
++		.acpi_match_table = ACPI_PTR(gc5035_acpi_ids),
++		.of_match_table = gc5035_of_match,
++	},
++	.probe		= gc5035_probe,
++	.remove		= gc5035_remove,
++};
++module_i2c_driver(gc5035_i2c_driver);
++
++MODULE_DESCRIPTION("GalaxyCore gc5035 sensor driver");
++MODULE_LICENSE("GPL v2");
