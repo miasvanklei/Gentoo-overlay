@@ -97,7 +97,7 @@ src_prepare() {
 		PATCHES+=( "${WORKDIR}/patch-${PV}" )
 	fi
 
-	for i in other audio clk pci remoteproc wifi input el2 phy camera iommu video usb surface tw220; do
+	for i in other audio clk pci remoteproc wifi input el2 phy camera/camss camera/sensors iommu video usb surface tw220; do
 		PATCHES+=( "${FILESDIR}/$i" )
 	done
 
