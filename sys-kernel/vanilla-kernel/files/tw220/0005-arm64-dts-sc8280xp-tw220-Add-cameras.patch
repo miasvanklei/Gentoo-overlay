@@ -1,0 +1,275 @@
+--- a/arch/arm64/boot/dts/qcom/sc8280xp-ntmer-tw220.dts	2026-12-27 15:45:18.791017362 +0100
++++ b/arch/arm64/boot/dts/qcom/sc8280xp-ntmer-tw220.dts	2026-12-27 15:43:04.205501215 +0100
+@@ -15,6 +15,7 @@
+ #include <dt-bindings/input/gpio-keys.h>
+ #include <dt-bindings/input/input.h>
+ #include <dt-bindings/leds/common.h>
++#include <dt-bindings/media/video-interfaces.h>
+ #include <dt-bindings/media/video-interface-devices.h>
+ #include <dt-bindings/regulator/qcom,rpmh-regulator.h>
+ #include <dt-bindings/phy/phy.h>
+@@ -22,6 +23,9 @@
+ #include "sc8280xp.dtsi"
+ #include "sc8280xp-pmics.dtsi"
+ 
++/delete-node/ &cci1_i2c1_default;
++/delete-node/ &cci1_i2c1_sleep;
++
+ / {
+ 	model = "Robo & Kala TW220";
+ 	compatible = "ntmer,tw220", "qcom,sc8280xp";
+@@ -717,6 +721,185 @@
+ 	};
+ };
+ 
++&camss {
++	status = "okay";
++};
++
++&camss_csiphy2_in_port {
++	camss_csiphy2_inep: endpoint {
++		data-lanes = <1 2 3 4>;
++		remote-endpoint = <&csiphy2_out_ep>;
++	};
++};
++
++&camss_csiphy3_in_port {
++	camss_csiphy3_inep: endpoint {
++		data-lanes = <1 2>;
++		remote-endpoint = <&csiphy3_out_ep>;
++	};
++};
++
++/*&cci0 {
++	status = "okay";
++};
++
++&cci0_i2c1 {
++	camera@36 {
++		compatible = "ovti,ov9234";
++		reg = <0x36>;
++
++		reset-gpios = <&tlmm 7 GPIO_ACTIVE_LOW>;
++
++		pinctrl-0 = <&cam_ir_default>, <&cam_mclk4_default>;
++		pinctrl-names = "default";
++
++		clocks = <&camcc CAMCC_MCLK4_CLK>;
++
++		flash-leds = <&ir_flash>;
++
++		orientation = <MEDIA_ORIENTATION_EXTERNAL>;
++
++		avdd-supply = <&vreg_l6q>;
++		dvdd-supply = <&vreg_l2q>;
++		dovdd-supply = <&vreg_l3q>;
++
++		port {
++			ov9234_ep: endpoint {
++				data-lanes = <1>;
++				link-frequencies = /bits/ 64 <180000000>;
++				remote-endpoint = <&csiphy3_in_ep1>;
++			};
++		};
++	};
++};*/
++
++&cci1 {
++	status = "okay";
++};
++
++&cci1_i2c0 {
++	camera@36 {
++		compatible = "ovti,ov13b10";
++		reg = <0x36>;
++
++		reset-gpios = <&tlmm 59 GPIO_ACTIVE_LOW>;
++		powerdown-gpios = <&tlmm 66 GPIO_ACTIVE_LOW>;
++
++		pinctrl-0 = <&cam_back_default>, <&cam_mclk2_default>;
++		pinctrl-names = "default";
++
++		clocks = <&camcc CAMCC_MCLK2_CLK>;
++
++		leds = <&flash_camr>;
++		led-names = "privacy";
++
++		orientation = <MEDIA_ORIENTATION_BACK>;
++
++		avdd-supply = <&vreg_l7q>;
++		dvdd-supply = <&vreg_l1q>;
++		dovdd-supply = <&vreg_l3q>;
++
++		port {
++			ov13b10_ep: endpoint {
++				data-lanes = <1 2 3 4>;
++				link-frequencies = /bits/ 64 <560000000>;
++				remote-endpoint = <&csiphy2_in_ep>;
++			};
++		};
++	};
++};
++
++&cci2 {
++	status = "okay";
++};
++
++&cci2_i2c1 {
++	camera@37 {
++		compatible = "galaxycore,gc5035";
++		reg = <0x37>;
++
++		reset-gpios = <&tlmm 15 GPIO_ACTIVE_LOW>;
++		powerdown-gpios = <&tlmm 67 GPIO_ACTIVE_LOW>;
++
++		pinctrl-0 = <&cam_front_default>, <&cam_mclk3_default>;
++		pinctrl-names = "default";
++
++		clocks = <&camcc CAMCC_MCLK3_CLK>;
++		assigned-clocks = <&camcc CAMCC_MCLK3_CLK>;
++		assigned-clock-rates = <24000000>;
++
++		leds = <&flash_camf>;
++		led-names = "privacy";
++
++		orientation = <MEDIA_ORIENTATION_FRONT>;
++
++		avdd-supply = <&vreg_l5q>;
++		dvdd-supply = <&vreg_l2q>;
++		iovdd-supply = <&vreg_l3q>;
++
++		port {
++			gc5035_ep: endpoint {
++				data-lanes = <1 2>;
++				link-frequencies = /bits/ 64 <438000000>;
++				remote-endpoint = <&csiphy3_in_ep0>;
++			};
++		};
++	};
++};
++
++&csiphy2 {
++	vdda-0p9-supply = <&vreg_l6b>;
++	vdda-1p2-supply = <&vreg_l3b>;
++
++	status = "okay";
++};
++
++&csiphy2_in_port {
++	csiphy2_in_ep: endpoint {
++		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
++		data-lanes = <1 2 3 4>;
++		remote-endpoint = <&ov13b10_ep>;
++	};
++};
++
++&csiphy2_out_port {
++	csiphy2_out_ep: endpoint {
++		remote-endpoint = <&camss_csiphy2_inep>;
++	};
++};
++
++&csiphy3 {
++	vdda-0p9-supply = <&vreg_l6b>;
++	vdda-1p2-supply = <&vreg_l3b>;
++
++	status = "okay";
++};
++
++&csiphy3_in_port {
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	csiphy3_in_ep0: endpoint@0 {
++		reg = <0>;
++		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
++		data-lanes = <1 2>;
++		remote-endpoint = <&gc5035_ep>;
++	};
++
++	/*csiphy3_in_ep1: endpoint@1 {
++		reg = <1>;
++		bus-type = <MEDIA_BUS_TYPE_CSI2_DPHY>;
++		data-lanes = <3>;
++		remote-endpoint = <&ov9234_ep>;
++	};*/
++};
++
++&csiphy3_out_port {
++	csiphy3_out_ep: endpoint {
++		remote-endpoint = <&camss_csiphy3_inep>;
++	};
++};
++
+ &dispcc0 {
+ 	status = "okay";
+ };
+@@ -1010,6 +1191,20 @@
+ 	status = "okay";
+ };
+ 
++&pmc8280c_flash {
++	status = "okay";
++
++	ir_flash: led-0 {
++		function = LED_FUNCTION_FLASH;
++		color = <LED_COLOR_ID_IR>;
++		led-sources = <1>, <4>;
++		led-max-microamp = <500000>;
++		flash-max-microamp = <2000000>;
++		flash-max-timeout-us = <1280000>;
++		function-enumerator = <0>;
++	};
++};
++
+ &pmk8280_adc_tm {
+ 	status = "okay";
+ 
+@@ -1513,6 +1708,47 @@
+ 		bias-disable;
+ 	};
+ 
++	cam_front_default: cam-front-default-state {
++		reset-pins {
++			pins = "gpio15";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++
++		pwdn-pins {
++			pins = "gpio67";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++
++	cam_ir_default: cam-ir-default-state {
++		reset-pins {
++			pins = "gpio7";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++
++	cam_back_default: cam-back-default-state {
++		reset-pins {
++			pins = "gpio59";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++
++		pwdn-pins {
++			pins = "gpio66";
++			function = "gpio";
++			drive-strength = <2>;
++			bias-disable;
++		};
++	};
++
+ 	disp_reset_n: disp-reset-n-state {
+ 		pins = "gpio109";
+ 		function = "gpio";
