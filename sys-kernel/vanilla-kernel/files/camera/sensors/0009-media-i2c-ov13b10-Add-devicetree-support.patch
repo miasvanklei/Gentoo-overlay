@@ -1,0 +1,255 @@
+diff --git a/drivers/media/i2c/ov13b10.c b/drivers/media/i2c/ov13b10.c
+index f639a70f60dc..e7bc301c9670 100644
+--- a/drivers/media/i2c/ov13b10.c
++++ b/drivers/media/i2c/ov13b10.c
+@@ -7,6 +7,7 @@
+ #include <linux/gpio/consumer.h>
+ #include <linux/i2c.h>
+ #include <linux/module.h>
++#include <linux/of.h>
+ #include <linux/pm_runtime.h>
+ #include <linux/regulator/consumer.h>
+ #include <media/v4l2-ctrls.h>
+@@ -717,6 +718,7 @@ struct ov13b10 {
+ 	struct clk *img_clk;
+ 	struct regulator_bulk_data supplies[ARRAY_SIZE(ov13b10_supply_names)];
+ 	struct gpio_desc *reset;
++	struct gpio_desc *powerdown;
+ 
+ 	/* V4L2 Controls */
+ 	struct v4l2_ctrl *link_freq;
+@@ -1202,6 +1204,7 @@ static int ov13b10_power_off(struct device *dev)
+ 	struct ov13b10 *ov13b10 = to_ov13b10(sd);
+ 
+ 	gpiod_set_value_cansleep(ov13b10->reset, 1);
++	gpiod_set_value_cansleep(ov13b10->powerdown, 1);
+ 	regulator_bulk_disable(ARRAY_SIZE(ov13b10_supply_names),
+ 			       ov13b10->supplies);
+ 
+@@ -1229,6 +1232,7 @@ static int ov13b10_power_on(struct device *dev)
+ 		return ret;
+ 	}
+ 
++	gpiod_set_value_cansleep(ov13b10->powerdown, 0);
+ 	gpiod_set_value_cansleep(ov13b10->reset, 0);
+ 	/* 5ms to wait ready after XSHUTDN assert */
+ 	usleep_range(5000, 5500);
+@@ -1486,6 +1490,17 @@ static int ov13b10_get_pm_resources(struct ov13b10 *ov13b)
+ 		return dev_err_probe(ov13b->dev, PTR_ERR(ov13b->reset),
+ 				     "failed to get reset gpio\n");
+ 
++	/* Avoid the unnamed ACPI GPIO fallback for this DT-only property. */
++	if (dev_of_node(ov13b->dev)) {
++		ov13b->powerdown = devm_gpiod_get_optional(ov13b->dev,
++							   "powerdown",
++							   GPIOD_OUT_LOW);
++		if (IS_ERR(ov13b->powerdown))
++			return dev_err_probe(ov13b->dev,
++					     PTR_ERR(ov13b->powerdown),
++					     "failed to get powerdown gpio\n");
++	}
++
+ 	ov13b->img_clk = devm_v4l2_sensor_clk_get(ov13b->dev, NULL);
+ 	if (IS_ERR(ov13b->img_clk))
+ 		return dev_err_probe(ov13b->dev, PTR_ERR(ov13b->img_clk),
+@@ -1665,16 +1680,21 @@ static int ov13b10_probe(struct i2c_client *client)
+ 
+ error_media_entity_runtime_pm:
+ 	pm_runtime_disable(ov13b->dev);
+-	if (full_power)
+-		pm_runtime_set_suspended(ov13b->dev);
++	if (!pm_runtime_status_suspended(ov13b->dev))
++		ov13b10_power_off(ov13b->dev);
++	pm_runtime_set_suspended(ov13b->dev);
+ 	media_entity_cleanup(&ov13b->sd.entity);
++	ov13b10_free_controls(ov13b);
++	dev_err(ov13b->dev, "failed to register sensor: %d\n", ret);
++	return ret;
+ 
+ error_handler_free:
+ 	ov13b10_free_controls(ov13b);
+ 	dev_err(ov13b->dev, "%s failed:%d\n", __func__, ret);
+ 
+ error_power_off:
+-	ov13b10_power_off(ov13b->dev);
++	if (full_power)
++		ov13b10_power_off(ov13b->dev);
+ 
+ 	return ret;
+ }
+@@ -1689,6 +1709,8 @@ static void ov13b10_remove(struct i2c_client *client)
+ 	ov13b10_free_controls(ov13b);
+ 
+ 	pm_runtime_disable(ov13b->dev);
++	if (!pm_runtime_status_suspended(ov13b->dev))
++		ov13b10_power_off(ov13b->dev);
+ 	pm_runtime_set_suspended(ov13b->dev);
+ }
+ 
+@@ -1706,11 +1728,18 @@ static const struct acpi_device_id ov13b10_acpi_ids[] = {
+ MODULE_DEVICE_TABLE(acpi, ov13b10_acpi_ids);
+ #endif
+ 
++static const struct of_device_id ov13b10_of_match[] = {
++	{ .compatible = "ovti,ov13b10" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ov13b10_of_match);
++
+ static struct i2c_driver ov13b10_i2c_driver = {
+ 	.driver = {
+ 		.name = "ov13b10",
+ 		.pm = pm_ptr(&ov13b10_pm_ops),
+ 		.acpi_match_table = ACPI_PTR(ov13b10_acpi_ids),
++		.of_match_table = ov13b10_of_match,
+ 	},
+ 	.probe = ov13b10_probe,
+ 	.remove = ov13b10_remove,
+diff --git a/MAINTAINERS b/MAINTAINERS
+index 38fdab4554c6..cab0fb04a127 100644
+--- a/MAINTAINERS
++++ b/MAINTAINERS
+@@ -20741,6 +20741,7 @@ M:	Arec Kao <arec.kao@intel.com>
+ L:	linux-media@vger.kernel.org
+ S:	Maintained
+ T:	git git://linuxtv.org/media.git
++F:	Documentation/devicetree/bindings/media/i2c/ovti,ov13b10.yaml
+ F:	drivers/media/i2c/ov13b10.c
+ 
+ OMNIVISION OV2680 SENSOR DRIVER
+diff --git a/Documentation/devicetree/bindings/media/i2c/ovti,ov13b10.yaml b/Documentation/devicetree/bindings/media/i2c/ovti,ov13b10.yaml
+new file mode 100644
+index 000000000000..3a4c985ece82
+--- /dev/null
++++ b/Documentation/devicetree/bindings/media/i2c/ovti,ov13b10.yaml
+@@ -0,0 +1,130 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/media/i2c/ovti,ov13b10.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: OmniVision OV13B10 CMOS image sensor
++
++maintainers:
++  - Arec Kao <arec.kao@intel.com>
++
++description:
++  The OmniVision OV13B10 is a 1/3.06-inch 13MP color CMOS sensor (4208x3120 at 30 fps) with 10-bit
++  RAW RGB output over 2/4-lane MIPI CSI-2 interface.
++
++allOf:
++  - $ref: /schemas/media/video-interface-devices.yaml#
++
++properties:
++  compatible:
++    const: ovti,ov13b10
++
++  reg:
++    maxItems: 1
++
++  clocks:
++    description: External sensor clock.
++    maxItems: 1
++
++  avdd-supply:
++    description: Analog power supply
++
++  dovdd-supply:
++    description: Digital I/O power supply
++
++  dvdd-supply:
++    description: Digital core power supply
++
++  powerdown-gpios:
++    description:
++      Must be the device tree identifier of the GPIO connected to the
++      PD_PAD pin. This pin is used to place the OV02A10 into standby mode
++      or shutdown mode. As the line needs to be low for the powerdown mode
++      to be active, it should be marked GPIO_ACTIVE_LOW.
++    maxItems: 1
++
++  reset-gpios:
++    description:
++      Must be the device tree identifier of the GPIO connected to the
++      RST_PD pin. If specified, it will be asserted during driver probe.
++      As the line needs to be low for the reset to be active, it should be
++      marked GPIO_ACTIVE_LOW.
++    maxItems: 1
++
++
++  port:
++    $ref: /schemas/graph.yaml#/$defs/port-base
++    additionalProperties: false
++
++    properties:
++      endpoint:
++        $ref: /schemas/media/video-interfaces.yaml#
++        additionalProperties: false
++
++        properties:
++          data-lanes:
++            oneOf:
++              - items:
++                  - const: 1
++                  - const: 2
++              - items:
++                  - const: 1
++                  - const: 2
++                  - const: 3
++                  - const: 4
++
++          link-frequencies: true
++          remote-endpoint: true
++
++        required:
++          - data-lanes
++          - link-frequencies
++          - remote-endpoint
++
++    required:
++      - endpoint
++
++required:
++  - compatible
++  - reg
++  - clocks
++  - port
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/gpio/gpio.h>
++
++    i2c {
++        #address-cells = <1>;
++        #size-cells = <0>;
++
++        camera@36 {
++            compatible = "ovti,ov13b10";
++            reg = <0x36>;
++
++            reset-gpios = <&gpio 1 GPIO_ACTIVE_LOW>;
++            powerdown-gpios = <&gpio 2 GPIO_ACTIVE_LOW>;
++            pinctrl-names = "default";
++            pinctrl-0 = <&cam_rgb_default>;
++
++
++            clocks = <&ov13b10_clk>;
++            assigned-clocks = <&ov13b10_clk>;
++            assigned-clock-rates = <19200000>;
++
++            avdd-supply = <&avdd>;
++            dovdd-supply = <&dovdd>;
++            dvdd-supply = <&dvdd>;
++
++            port {
++                endpoint {
++                    data-lanes = <1 2 3 4>;
++                    link-frequencies = /bits/ 64 <560000000>;
++                };
++            };
++        };
++    };
++...
