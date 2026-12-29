@@ -1,0 +1,185 @@
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp.dtsi b/arch/arm64/boot/dts/qcom/sc8280xp.dtsi
+index d17475c3e66c..2b2dba581a3f 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp.dtsi
++++ b/arch/arm64/boot/dts/qcom/sc8280xp.dtsi
+@@ -671,6 +671,15 @@ reserved-region@aeb00000 {
+ 		};
+ 	};
+ 
++	csiphy_mxc_opp_table: opp-table-mxc {
++		compatible = "operating-points-v2";
++
++		opp-400000000 {
++			opp-hz = /bits/ 64 <400000000>;
++			required-opps = <&rpmhpd_opp_low_svs>;
++		};
++	};
++
+ 	smp2p-adsp {
+ 		compatible = "qcom,smp2p";
+ 		qcom,smem = <443>, <429>;
+@@ -4699,25 +4708,25 @@ ports {
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
+ 
+-				port@0 {
++				camss_csiphy0_in_port: port@0 {
+ 					reg = <0>;
+ 					#address-cells = <1>;
+ 					#size-cells = <0>;
+ 				};
+ 
+-				port@1 {
++				camss_csiphy1_in_port: port@1 {
+ 					reg = <1>;
+ 					#address-cells = <1>;
+ 					#size-cells = <0>;
+ 				};
+ 
+-				port@2 {
++				camss_csiphy2_in_port: port@2 {
+ 					reg = <2>;
+ 					#address-cells = <1>;
+ 					#size-cells = <0>;
+ 				};
+ 
+-				port@3 {
++				camss_csiphy3_in_port: port@3 {
+ 					reg = <3>;
+ 					#address-cells = <1>;
+ 					#size-cells = <0>;
+@@ -4725,6 +4734,134 @@ port@3 {
+ 			};
+ 		};
+ 
++		csiphy0: phy@ac65000 {
++			compatible = "qcom,sc8280xp-csi2-phy";
++			reg = <0 0x0ac65000 0 0x2000>;
++
++			clocks = <&camcc CAMCC_CSIPHY0_CLK>,
++				 <&camcc CAMCC_CSI0PHYTIMER_CLK>;
++			clock-names = "core", "timer";
++
++			operating-points-v2 = <&csiphy_mxc_opp_table>;
++
++			interrupts = <GIC_SPI 477 IRQ_TYPE_EDGE_RISING>;
++
++			power-domains = <&camcc TITAN_TOP_GDSC>,
++					<&rpmhpd SC8280XP_MMCX>;
++			power-domain-names = "top", "mmcx";
++
++			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				csiphy0_in_port: port@0 {
++					reg = <0>;
++				};
++
++				csiphy0_out_port: port@1 {
++					reg = <1>;
++				};
++			};
++		};
++
++		csiphy1: phy@ac67000 {
++			compatible = "qcom,sc8280xp-csi2-phy";
++			reg = <0 0x0ac67000 0 0x2000>;
++
++			clocks = <&camcc CAMCC_CSIPHY1_CLK>,
++				 <&camcc CAMCC_CSI1PHYTIMER_CLK>;
++			clock-names = "core", "timer";
++
++			operating-points-v2 = <&csiphy_mxc_opp_table>;
++
++			interrupts = <GIC_SPI 478 IRQ_TYPE_EDGE_RISING>;
++
++			power-domains = <&camcc TITAN_TOP_GDSC>,
++					<&rpmhpd SC8280XP_MMCX>;
++			power-domain-names = "top", "mmcx";
++
++			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				csiphy1_in_port: port@0 {
++					reg = <0>;
++				};
++
++				csiphy1_out_port: port@1 {
++					reg = <1>;
++				};
++			};
++		};
++
++		csiphy2: phy@ac5a000 {
++			compatible = "qcom,sc8280xp-csi2-phy";
++			reg = <0 0x0ac5a000 0 0x2000>;
++
++			clocks = <&camcc CAMCC_CSIPHY2_CLK>,
++				 <&camcc CAMCC_CSI2PHYTIMER_CLK>;
++			clock-names = "core", "timer";
++
++			operating-points-v2 = <&csiphy_mxc_opp_table>;
++
++			interrupts = <GIC_SPI 479 IRQ_TYPE_EDGE_RISING>;
++
++			power-domains = <&camcc TITAN_TOP_GDSC>,
++					<&rpmhpd SC8280XP_MMCX>;
++			power-domain-names = "top", "mmcx";
++
++			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				csiphy2_in_port: port@0 {
++					reg = <0>;
++				};
++
++				csiphy2_out_port: port@1 {
++					reg = <1>;
++				};
++			};
++		};
++
++		csiphy3: phy@ac5c000 {
++			compatible = "qcom,sc8280xp-csi2-phy";
++			reg = <0 0x0ac5c000 0 0x2000>;
++
++			clocks = <&camcc CAMCC_CSIPHY3_CLK>,
++				 <&camcc CAMCC_CSI3PHYTIMER_CLK>;
++			clock-names = "core", "timer";
++
++			operating-points-v2 = <&csiphy_mxc_opp_table>;
++
++			interrupts = <GIC_SPI 448 IRQ_TYPE_EDGE_RISING>;
++
++			power-domains = <&camcc TITAN_TOP_GDSC>,
++					<&rpmhpd SC8280XP_MMCX>;
++			power-domain-names = "top", "mmcx";
++
++			status = "disabled";
++
++			ports {
++				#address-cells = <1>;
++				#size-cells = <0>;
++
++				csiphy3_in_port: port@0 {
++					reg = <0>;
++				};
++
++				csiphy3_out_port: port@1 {
++					reg = <1>;
++				};
++			};
++		};
++
+ 		camcc: clock-controller@ad00000 {
+ 			compatible = "qcom,sc8280xp-camcc";
+ 			reg = <0 0x0ad00000 0 0x20000>;
