@@ -36,7 +36,7 @@ new file mode 100644
 index 000000000000..5b31712c7300
 --- /dev/null
 +++ b/drivers/gpu/drm/panel/panel-sharp-rm69380.c
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,318 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2026 Mias van Klei <miasvanklei@outlook.com>
@@ -73,13 +73,15 @@ index 000000000000..5b31712c7300
 +	return container_of(panel, struct sharp_rm69380_panel, panel);
 +}
 +
-+static int sharp_rm69380_on(struct sharp_rm69380_panel *ctx)
++static int sharp_rm69380_enable(struct drm_panel *panel)
 +{
++	struct sharp_rm69380_panel *ctx = to_sharp_rm69380_panel(panel);
 +	struct mipi_dsi_device *dsi0 = ctx->dsi[0];
 +	struct mipi_dsi_device *dsi1 = ctx->dsi[1];
 +	struct mipi_dsi_multi_context dsi_ctx = { 0 };
 +
 +	mutex_lock(&ctx->dsi_lock);
++
 +	msleep(50);
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0xd1);
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xd3, 0x00);
@@ -95,6 +97,24 @@ index 000000000000..5b31712c7300
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xb3, 0x08);
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0x26);
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0x32, 0x07);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0xfd);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0x80, 0x04);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0x83, 0x00);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0xd0);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0x7e, 0x80);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0xd2);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0x23, 0x56);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0xa1);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xb3, 0x3f);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xe3, 0x03);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xc3, 0x83);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xc4, 0xff);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xc5, 0x5f);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0xfd);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xee, 0x00);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xef, 0x00);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0xa0);
++	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0x40, 0x3c);
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0x00);
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1,
 +					  MIPI_DCS_WRITE_CONTROL_DISPLAY, 0x28);
@@ -106,23 +126,27 @@ index 000000000000..5b31712c7300
 +	mipi_dsi_msleep(&dsi_ctx, 150);
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, MIPI_DCS_SET_DISPLAY_ON);
 +	mipi_dsi_msleep(&dsi_ctx, 32);
++
 +	mutex_unlock(&ctx->dsi_lock);
 +
 +	return dsi_ctx.accum_err;
 +}
 +
-+static int sharp_rm69380_off(struct sharp_rm69380_panel *ctx)
++static int sharp_rm69380_disable(struct drm_panel *panel)
 +{
++	struct sharp_rm69380_panel *ctx = to_sharp_rm69380_panel(panel);
 +	struct mipi_dsi_device *dsi0 = ctx->dsi[0];
 +	struct mipi_dsi_device *dsi1 = ctx->dsi[1];
 +	struct mipi_dsi_multi_context dsi_ctx = { 0 };
 +
 +	mutex_lock(&ctx->dsi_lock);
++
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, 0xfe, 0x00);
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, MIPI_DCS_SET_DISPLAY_OFF);
 +	mipi_dsi_msleep(&dsi_ctx, 40);
 +	mipi_dsi_dual_dcs_write_seq_multi(&dsi_ctx, dsi0, dsi1, MIPI_DCS_ENTER_SLEEP_MODE);
 +	mipi_dsi_msleep(&dsi_ctx, 40);
++
 +	mutex_unlock(&ctx->dsi_lock);
 +
 +	return dsi_ctx.accum_err;
@@ -143,31 +167,12 @@ index 000000000000..5b31712c7300
 +	usleep_range(8000, 9000);
 +	gpiod_set_value_cansleep(ctx->reset_gpio, 0);
 +
-+	ret = sharp_rm69380_on(ctx);
-+	if (!ret)
-+		return 0;
-+
-+	dev_err(panel->dev, "Failed to initialize panel: %d\n", ret);
-+
-+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-+	gpiod_set_value_cansleep(ctx->mode_gpio, 0);
-+	regulator_bulk_disable(ARRAY_SIZE(ctx->supplies), ctx->supplies);
-+
-+	usleep_range(5000, 6000);
-+
-+	gpiod_set_value_cansleep(ctx->enable_gpio, 0);
-+
-+	return ret;
++	return 0;
 +}
 +
 +static int sharp_rm69380_unprepare(struct drm_panel *panel)
 +{
 +	struct sharp_rm69380_panel *ctx = to_sharp_rm69380_panel(panel);
-+	int ret;
-+
-+	ret = sharp_rm69380_off(ctx);
-+	if (ret)
-+		dev_err(panel->dev, "Failed to turn off panel: %d\n", ret);
 +
 +	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
 +	gpiod_set_value_cansleep(ctx->mode_gpio, 0);
@@ -200,6 +205,8 @@ index 000000000000..5b31712c7300
 +}
 +
 +static const struct drm_panel_funcs sharp_rm69380_panel_funcs = {
++	.enable = sharp_rm69380_enable,
++	.disable = sharp_rm69380_disable,
 +	.prepare = sharp_rm69380_prepare,
 +	.unprepare = sharp_rm69380_unprepare,
 +	.get_modes = sharp_rm69380_get_modes,
@@ -210,13 +217,15 @@ index 000000000000..5b31712c7300
 +	struct sharp_rm69380_panel *ctx = bl_get_data(bl);
 +	struct mipi_dsi_multi_context dsi_ctx = { 0 };
 +	u16 brightness = backlight_get_brightness(bl);
-+	u8 data[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, brightness >> 8, brightness };
++	u8 data[] = { MIPI_DCS_SET_DISPLAY_BRIGHTNESS, brightness >> 8, brightness & 0xff };
 +
 +	mutex_lock(&ctx->dsi_lock);
 +	ctx->dsi[0]->mode_flags &= ~MIPI_DSI_MODE_LPM;
 +	ctx->dsi[1]->mode_flags &= ~MIPI_DSI_MODE_LPM;
++
 +	mipi_dsi_dual_dcs_write_buffer_multi(&dsi_ctx, ctx->dsi[0], ctx->dsi[1],
 +					     data, sizeof(data));
++
 +	ctx->dsi[0]->mode_flags |= MIPI_DSI_MODE_LPM;
 +	ctx->dsi[1]->mode_flags |= MIPI_DSI_MODE_LPM;
 +	mutex_unlock(&ctx->dsi_lock);
@@ -228,13 +237,23 @@ index 000000000000..5b31712c7300
 +	.update_status = sharp_rm69380_bl_update_status,
 +};
 +
++static struct backlight_device *
++sharp_rm69380_create_backlight(struct sharp_rm69380_panel *ctx)
++{
++	struct device *dev = &ctx->dsi[0]->dev;
++	const struct backlight_properties props = {
++		.type = BACKLIGHT_RAW,
++		.brightness = 2047,
++		.max_brightness = 4095,
++	};
++
++	return devm_backlight_device_register(dev, dev_name(dev), dev, ctx,
++					      &sharp_rm69380_bl_ops, &props);
++}
++
++
 +static int sharp_rm69380_probe(struct mipi_dsi_device *dsi)
 +{
-+	static const struct backlight_properties props = {
-+		.type = BACKLIGHT_RAW,
-+		.brightness = 2047 * 80 / 100,
-+		.max_brightness = 2047,
-+	};
 +	struct mipi_dsi_device_info info = { .type = "sharp_rm69380 DSI1", .channel = 0 };
 +	struct mipi_dsi_host *secondary_host;
 +	struct device *dev = &dsi->dev;
@@ -280,19 +299,20 @@ index 000000000000..5b31712c7300
 +		of_node_put(secondary);
 +		return dev_err_probe(dev, -EPROBE_DEFER, "Cannot get secondary DSI host\n");
 +	}
-+
-+	info.node = secondary;
-+	ctx->dsi[1] = devm_mipi_dsi_device_register_full(dev, secondary_host, &info);
 +	of_node_put(secondary);
++
++	ctx->dsi[1] = devm_mipi_dsi_device_register_full(dev, secondary_host, &info);
 +	if (IS_ERR(ctx->dsi[1]))
 +		return dev_err_probe(dev, PTR_ERR(ctx->dsi[1]),
 +				     "Cannot register secondary DSI device\n");
-+
 +	ctx->dsi[0] = dsi;
-+	mipi_dsi_set_drvdata(dsi, ctx);
++
++	mipi_dsi_set_drvdata(ctx->dsi[0], ctx);
++	mipi_dsi_set_drvdata(ctx->dsi[1], ctx);
++
 +	ctx->panel.prepare_prev_first = true;
-+	ctx->panel.backlight = devm_backlight_device_register(dev, dev_name(dev), dev,
-+							      ctx, &sharp_rm69380_bl_ops, &props);
++
++	ctx->panel.backlight = sharp_rm69380_create_backlight(ctx);
 +	if (IS_ERR(ctx->panel.backlight))
 +		return dev_err_probe(dev, PTR_ERR(ctx->panel.backlight),
 +				     "Failed to create backlight\n");
