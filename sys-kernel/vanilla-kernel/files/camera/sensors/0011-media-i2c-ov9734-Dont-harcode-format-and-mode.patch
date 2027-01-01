@@ -1,0 +1,193 @@
+diff --git a/drivers/media/i2c/ov9734.c b/drivers/media/i2c/ov9734.c
+index 8f00364512b4..7ef61b4e48e2 100644
+--- a/drivers/media/i2c/ov9734.c
++++ b/drivers/media/i2c/ov9734.c
+@@ -111,6 +111,13 @@ struct ov9734_mode {
+ 	const struct ov9734_reg_list reg_list;
+ };
+ 
++struct ov9734_sensor_info {
++	const struct ov9734_mode *supported_modes;
++	const u32 num_supported_modes;
++	const u32* supported_formats;
++	const u32 num_supported_formats;
++};
++
+ static const struct ov9734_reg mipi_data_rate_360mbps[] = {
+ 	{0x3030, 0x19},
+ 	{0x3080, 0x02},
+@@ -309,7 +316,7 @@ static const struct ov9734_link_freq_config link_freq_configs[] = {
+ 	},
+ };
+ 
+-static const struct ov9734_mode supported_modes[] = {
++static const struct ov9734_mode ov9734_supported_modes[] = {
+ 	{
+ 		.width = 1296,
+ 		.height = 734,
+@@ -324,6 +331,17 @@ static const struct ov9734_mode supported_modes[] = {
+ 	},
+ };
+ 
++static const u32 ov9734_mbus_formats_bayer[] = {
++	MEDIA_BUS_FMT_SGRBG10_1X10,
++};
++
++static const struct ov9734_sensor_info ov9734_info = {
++	.supported_modes = ov9734_supported_modes,
++	.num_supported_modes = ARRAY_SIZE(ov9734_supported_modes),
++	.supported_formats = ov9734_mbus_formats_bayer,
++	.num_supported_formats = ARRAY_SIZE(ov9734_mbus_formats_bayer),
++};
++
+ static const char * const ov9734_supply_names[] = {
+ 	"avdd",
+ 	"dvdd",
+@@ -335,6 +353,7 @@ struct ov9734 {
+ 	struct clk *clk;
+ 	struct gpio_desc *reset;
+ 	struct regulator_bulk_data supplies[ARRAY_SIZE(ov9734_supply_names)];
++	const struct ov9734_sensor_info *info;
+ 
+ 	struct v4l2_subdev sd;
+ 	struct media_pad pad;
+@@ -349,6 +368,7 @@ struct ov9734 {
+ 
+ 	/* Current mode */
+ 	const struct ov9734_mode *cur_mode;
++	u32 cur_code;
+ 
+ 	/* To serialize asynchronous callbacks */
+ 	struct mutex mutex;
+@@ -612,12 +632,12 @@ static int ov9734_init_controls(struct ov9734 *ov9734)
+ 	return 0;
+ }
+ 
+-static void ov9734_update_pad_format(const struct ov9734_mode *mode,
++static void ov9734_update_pad_format(const struct ov9734_mode *mode, u32 code,
+ 				     struct v4l2_mbus_framefmt *fmt)
+ {
+ 	fmt->width = mode->width;
+ 	fmt->height = mode->height;
+-	fmt->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	fmt->code = code;
+ 	fmt->field = V4L2_FIELD_NONE;
+ }
+ 
+@@ -698,18 +718,21 @@ static int ov9734_set_format(struct v4l2_subdev *sd,
+ 	struct ov9734 *ov9734 = to_ov9734(sd);
+ 	const struct ov9734_mode *mode;
+ 	s32 vblank_def, h_blank;
++	u32 code = fmt->format.code;
+ 
+-	mode = v4l2_find_nearest_size(supported_modes,
+-				      ARRAY_SIZE(supported_modes), width,
++	mode = v4l2_find_nearest_size(ov9734->info->supported_modes,
++				      ov9734->info->num_supported_modes, width,
+ 				      height, fmt->format.width,
+ 				      fmt->format.height);
+ 
+ 	mutex_lock(&ov9734->mutex);
+-	ov9734_update_pad_format(mode, &fmt->format);
++
++	ov9734_update_pad_format(mode, code, &fmt->format);
+ 	if (fmt->which == V4L2_SUBDEV_FORMAT_TRY) {
+ 		*v4l2_subdev_state_get_format(sd_state, fmt->pad) = fmt->format;
+ 	} else {
+ 		ov9734->cur_mode = mode;
++		ov9734->cur_code = code;
+ 		__v4l2_ctrl_s_ctrl(ov9734->link_freq, mode->link_freq_index);
+ 		__v4l2_ctrl_s_ctrl_int64(ov9734->pixel_rate,
+ 					 to_pixel_rate(mode->link_freq_index));
+@@ -743,7 +766,8 @@ static int ov9734_get_format(struct v4l2_subdev *sd,
+ 		fmt->format = *v4l2_subdev_state_get_format(sd_state,
+ 							    fmt->pad);
+ 	else
+-		ov9734_update_pad_format(ov9734->cur_mode, &fmt->format);
++		ov9734_update_pad_format(ov9734->cur_mode, ov9734->cur_code,
++					 &fmt->format);
+ 
+ 	mutex_unlock(&ov9734->mutex);
+ 
+@@ -754,10 +778,12 @@ static int ov9734_enum_mbus_code(struct v4l2_subdev *sd,
+ 				 struct v4l2_subdev_state *sd_state,
+ 				 struct v4l2_subdev_mbus_code_enum *code)
+ {
+-	if (code->index > 0)
++	struct ov9734 *ov9734 = to_ov9734(sd);
++
++	if (code->index >= ov9734->info->num_supported_formats)
+ 		return -EINVAL;
+ 
+-	code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	code->code = ov9734->info->supported_formats[code->index];
+ 
+ 	return 0;
+ }
+@@ -766,15 +792,14 @@ static int ov9734_enum_frame_size(struct v4l2_subdev *sd,
+ 				  struct v4l2_subdev_state *sd_state,
+ 				  struct v4l2_subdev_frame_size_enum *fse)
+ {
+-	if (fse->index >= ARRAY_SIZE(supported_modes))
+-		return -EINVAL;
++	struct ov9734 *ov9734 = to_ov9734(sd);
+ 
+-	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
++	if (fse->index >= ov9734->info->num_supported_modes)
+ 		return -EINVAL;
+ 
+-	fse->min_width = supported_modes[fse->index].width;
++	fse->min_width = ov9734->info->supported_modes[fse->index].width;
+ 	fse->max_width = fse->min_width;
+-	fse->min_height = supported_modes[fse->index].height;
++	fse->min_height = ov9734->info->supported_modes[fse->index].height;
+ 	fse->max_height = fse->min_height;
+ 
+ 	return 0;
+@@ -785,7 +810,7 @@ static int ov9734_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
+ 	struct ov9734 *ov9734 = to_ov9734(sd);
+ 
+ 	mutex_lock(&ov9734->mutex);
+-	ov9734_update_pad_format(&supported_modes[0],
++	ov9734_update_pad_format(&ov9734->info->supported_modes[0], ov9734->cur_code,
+ 				 v4l2_subdev_state_get_format(fh->state, 0));
+ 	mutex_unlock(&ov9734->mutex);
+ 
+@@ -965,6 +990,10 @@ static int ov9734_probe(struct i2c_client *client)
+ 		return -ENOMEM;
+ 
+ 	ov9734->dev = &client->dev;
++	ov9734->info = i2c_get_match_data(client);
++	if (!ov9734->info)
++		return dev_err_probe(ov9734->dev, -ENODEV,
++				     "missing sensor match data\n");
+ 
+ 	ov9734->clk = devm_v4l2_sensor_clk_get(ov9734->dev, NULL);
+ 	if (IS_ERR(ov9734->clk))
+@@ -1006,7 +1035,8 @@ static int ov9734_probe(struct i2c_client *client)
+ 	}
+ 
+ 	mutex_init(&ov9734->mutex);
+-	ov9734->cur_mode = &supported_modes[0];
++	ov9734->cur_mode = &ov9734->info->supported_modes[0];
++	ov9734->cur_code = ov9734->info->supported_formats[0];
+ 	ret = ov9734_init_controls(ov9734);
+ 	if (ret) {
+ 		dev_err(ov9734->dev, "failed to init controls: %d", ret);
+@@ -1056,14 +1086,14 @@ static DEFINE_RUNTIME_DEV_PM_OPS(ov9734_pm_ops, ov9734_power_off,
+ 				 ov9734_power_on, NULL);
+ 
+ static const struct acpi_device_id ov9734_acpi_ids[] = {
+-	{ "OVTI9734" },
++	{ "OVTI9734", (kernel_ulong_t)&ov9734_info },
+ 	{}
+ };
+ 
+ MODULE_DEVICE_TABLE(acpi, ov9734_acpi_ids);
+ 
+ static const struct of_device_id ov9734_of_match[] = {
+-	{ .compatible = "ovti,ov9734" },
++	{ .compatible = "ovti,ov9734", .data = &ov9734_info },
+ 	{ }
+ };
+ MODULE_DEVICE_TABLE(of, ov9734_of_match);
