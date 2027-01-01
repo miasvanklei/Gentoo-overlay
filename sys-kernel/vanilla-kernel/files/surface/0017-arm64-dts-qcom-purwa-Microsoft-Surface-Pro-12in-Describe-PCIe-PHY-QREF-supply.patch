@@ -1,0 +1,29 @@
+The SC8280XP PCIe PHY reference clocks pass through the QREF/refgen
+blocks, which on these boards are powered by VREG_L3J. This supply is
+voted for every PCIe instance by the Windows firmware, but is not
+described in the devicetree, so it is only enabled as a side effect of
+the USB0/UFS/DP PHYs, which share the same rail.
+
+When USB0/UFS/DP is shut down before the PCIe controllers on reboot, VREG_L3J
+is switched off and a PCIe link that is idle in ASPM L1.2 can no longer
+exit it, resulting in completion timeouts and fatal SErrors.
+
+Describe VREG_L3J as the vdda-qref supply of the PCIe PHYs.
+
+Signed-off-by: Mias van Klei <miasvanklei@outlook.com>
+---
+ arch/arm64/boot/dts/qcom/sc8280xp-crd.dts                  | 1 +
+ 1 files changed, 1 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/x1p42100-microsoft-sp12in.dts b/arch/arm64/boot/dts/qcom/x1p42100-microsoft-sp12in.dts
+index 2b1fa5ebb276..df9a8accd354 100644
+--- a/arch/arm64/boot/dts/qcom/x1p42100-microsoft-sp12in.dts
++++ b/arch/arm64/boot/dts/qcom/x1p42100-microsoft-sp12in.dts
+@@ -1159,6 +1159,7 @@ &pcie4 {
+ &pcie4_phy {
+ 	vdda-phy-supply = <&vreg_l3i_0p8>;
+ 	vdda-pll-supply = <&vreg_l3e_1p2>;
++	vdda-qref-supply = <&vreg_l3j_0p8>;
+ 
+ 	status = "okay";
+ };
