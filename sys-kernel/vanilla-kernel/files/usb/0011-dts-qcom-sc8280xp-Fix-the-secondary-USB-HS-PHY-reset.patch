@@ -1,0 +1,30 @@
+On the Radxa Dragon Q8B, the secondary DWC3 controller fails to
+resume from suspend-to-idle in device mode. DCTL.CSFTRST stays set
+and the resume callback returns -ETIMEDOUT.
+
+The firmware resets the secondary HS PHY using GCC_USB2_PHY_SEC_BCR
+at offset 0x5002c. GCC_QUSB2PHY_SEC_BCR at 0x12004 controls a
+different reset line.
+
+Use the same reset as the firmware. With only this change the
+controller completes the soft reset and resumes successfully.
+
+Fixes: 152d1faf1e2f ("arm64: dts: qcom: add SC8280XP platform")
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+---
+ arch/arm64/boot/dts/qcom/sc8280xp.dtsi | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/sc8280xp.dtsi b/arch/arm64/boot/dts/qcom/sc8280xp.dtsi
+index 6b5d4a065c5f..170a1c9e1a3c 100644
+--- a/arch/arm64/boot/dts/qcom/sc8280xp.dtsi
++++ b/arch/arm64/boot/dts/qcom/sc8280xp.dtsi
+@@ -3784,7 +3784,7 @@ usb_1_hsphy: phy@8902000 {
+ 			clocks = <&rpmhcc RPMH_CXO_CLK>;
+ 			clock-names = "ref";
+ 
+-			resets = <&gcc GCC_QUSB2PHY_SEC_BCR>;
++			resets = <&gcc GCC_USB2_PHY_SEC_BCR>;
+ 
+ 			status = "disabled";
+ 		};
