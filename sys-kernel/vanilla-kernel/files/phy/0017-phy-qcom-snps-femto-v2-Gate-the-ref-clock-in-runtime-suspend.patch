@@ -1,0 +1,97 @@
+The femto-v2 runtime suspend callback only toggles USB2_AUTO_RESUME, so
+the "ref" clock stays prepared for as long as the PHY is initialized.
+On SC8280XP, "ref" is RPMH_CXO_CLK, so a runtime-suspended PHY (or a
+system-suspended host that still has the PHY powered for wakeup) keeps
+a non-always-on XO vote.  That leaves xo.lvl = 0x3 in the RPMh SLEEP
+set and prevents XO shutdown.
+
+Release the clocks in runtime suspend and re-enable them in runtime
+resume, as phy-qcom-qusb2 already does.  Track the gated state so that
+phy_exit() does not unprepare the clocks twice.
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c b/drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c
+index 75e21865b2c8..72be57664f16 100644
+--- a/drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c
++++ b/drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c
+@@ -120,6 +120,7 @@ struct phy_override_seq {
+  * @vregs: regulator supplies bulk data
+  * @phy_initialized: if PHY has been initialized correctly
+  * @mode: contains the current mode the PHY is in
++ * @clks_gated: clocks were released by runtime suspend
+  * @update_seq_cfg: tuning parameters for phy init
+  */
+ struct qcom_snps_hsphy {
+@@ -134,6 +135,7 @@ struct qcom_snps_hsphy {
+ 	struct regulator_bulk_data vregs[SNPS_HS_NUM_VREGS];
+ 
+ 	bool phy_initialized;
++	bool clks_gated;
+ 	enum phy_mode mode;
+ 	struct phy_override_seq update_seq_cfg[NUM_HSPHY_TUNING_PARAMS];
+ };
+@@ -196,14 +198,29 @@ static int qcom_snps_hsphy_suspend(struct qcom_snps_hsphy *hsphy)
+ 					   0, USB2_AUTO_RESUME);
+ 	}
+ 
++	if (!hsphy->clks_gated) {
++		clk_bulk_disable_unprepare(hsphy->num_clks, hsphy->clks);
++		hsphy->clks_gated = true;
++	}
++
+ 	return 0;
+ }
+ 
+ static int qcom_snps_hsphy_resume(struct qcom_snps_hsphy *hsphy)
+ {
+ 	dev_dbg(&hsphy->phy->dev, "Resume QCOM SNPS PHY, mode\n");
++	int ret;
+ 
+-	return 0;
++	if (!hsphy->clks_gated) {
++		return 0;
++	}
++
++	ret = clk_bulk_prepare_enable(hsphy->num_clks, hsphy->clks);
++	if (!ret) {
++		hsphy->clks_gated = false;
++	}
++
++	return ret;
+ }
+ 
+ static int __maybe_unused qcom_snps_hsphy_runtime_suspend(struct device *dev)
+@@ -481,7 +498,9 @@ static int qcom_snps_hsphy_exit(struct phy *phy)
+ 	struct qcom_snps_hsphy *hsphy = phy_get_drvdata(phy);
+ 
+ 	reset_control_assert(hsphy->phy_reset);
+-	clk_bulk_disable_unprepare(hsphy->num_clks, hsphy->clks);
++	if (!hsphy->clks_gated)
++		clk_bulk_disable_unprepare(hsphy->num_clks, hsphy->clks);
++	hsphy->clks_gated = false;
+ 	regulator_bulk_disable(ARRAY_SIZE(hsphy->vregs), hsphy->vregs);
+ 	hsphy->phy_initialized = false;
+ 
+@@ -507,10 +526,10 @@ static const struct of_device_id qcom_snps_hsphy_of_match_table[] = {
+ };
+ MODULE_DEVICE_TABLE(of, qcom_snps_hsphy_of_match_table);
+ 
+-static const struct dev_pm_ops qcom_snps_hsphy_pm_ops = {
+-	SET_RUNTIME_PM_OPS(qcom_snps_hsphy_runtime_suspend,
+-			   qcom_snps_hsphy_runtime_resume, NULL)
+-};
++
++static DEFINE_RUNTIME_DEV_PM_OPS(qcom_snps_hsphy_pm_ops,
++				qcom_snps_hsphy_runtime_suspend,
++				qcom_snps_hsphy_runtime_resume, NULL);
+ 
+ static void qcom_snps_hsphy_override_param_update_val(
+ 			const struct override_param_map map,
+@@ -646,7 +665,7 @@ static struct platform_driver qcom_snps_hsphy_driver = {
+ 	.probe		= qcom_snps_hsphy_probe,
+ 	.driver = {
+ 		.name	= "qcom-snps-hs-femto-v2-phy",
+-		.pm = &qcom_snps_hsphy_pm_ops,
++		.pm	= pm_ptr(&qcom_snps_hsphy_pm_ops),
+ 		.of_match_table = qcom_snps_hsphy_of_match_table,
+ 	},
+ };
