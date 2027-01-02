@@ -101,7 +101,7 @@ src_prepare() {
 		PATCHES+=( "${FILESDIR}/$i" )
 	done
 
-	for i in dpu gmu irq_hpd mst dsc dsi; do
+	for i in dpu gmu irq_hpd mst dsc dsi dp; do
 		PATCHES+=( "${FILESDIR}/gpu/$i" )
 	done
 
