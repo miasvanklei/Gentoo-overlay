@@ -1,0 +1,55 @@
+Since commit 77d2fa54a945 ("scsi: ufs: qcom : Refactor phy_power_on/off
+calls"), ufs_qcom_setup_clocks() powers the PHY off whenever the host
+clocks are turned off. With the PM levels that keep the link active
+(rpm_lvl and spm_lvl 0 and 2), ufshcd_suspend() turns the clocks off
+after the W-LUN suspended with the link still active, so the link is
+lost. On SM8650 no request completes after the next resume until the
+host is reset, and every access after a runtime suspend stalls for
+8 to 11 seconds.
+
+Power the PHY off and on only when the link is not active, as it is
+already done for the device reference clock.
+
+Fixes: 77d2fa54a945 ("scsi: ufs: qcom : Refactor phy_power_on/off calls")
+Signed-off-by: Vladimir Zapolskiy <vladimir.zapolskiy@linaro.org>
+---
+ drivers/ufs/host/ufs-qcom.c | 20 +++++++++++---------
+ 1 file changed, 11 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index 6afb8498b8c2..cdde7a363d64 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -1499,21 +1499,23 @@ static int ufs_qcom_setup_clocks(struct ufs_hba *hba, bool on,
+ 			if (!ufs_qcom_is_link_active(hba)) {
+ 				/* disable device ref_clk */
+ 				ufs_qcom_dev_ref_clk_ctrl(host, false);
+-			}
+ 
+-			err = phy_power_off(phy);
+-			if (err) {
+-				dev_err(hba->dev, "phy power off failed, ret=%d\n", err);
+-				return err;
++				err = phy_power_off(phy);
++				if (err) {
++					dev_err(hba->dev, "phy power off failed, ret=%d\n", err);
++					return err;
++				}
+ 			}
+ 		}
+ 		break;
+ 	case POST_CHANGE:
+ 		if (on) {
+-			err = phy_power_on(phy);
+-			if (err) {
+-				dev_err(hba->dev, "phy power on failed, ret = %d\n", err);
+-				return err;
++			if (!ufs_qcom_is_link_active(hba)) {
++				err = phy_power_on(phy);
++				if (err) {
++					dev_err(hba->dev, "phy power on failed, ret = %d\n", err);
++					return err;
++				}
+ 			}
+ 
+ 			/* enable the device ref clock for HS mode*/
